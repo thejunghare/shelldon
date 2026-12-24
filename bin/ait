@@ -120,6 +120,7 @@ case ${1:-} in
   status)  call ping start </dev/null; echo ;;
   models)  call models start </dev/null; echo ;;
   explain) shift; printf '%s' "$*" | call "explain:$(cols)" start; echo ;;
+  here)    printf '%s' "${VIRTUAL_ENV:-}" | call here start; echo ;;
   log)     tail -n 50 "$LOG" ;;
   use)
     if [ -z "${2:-}" ]; then
@@ -161,5 +162,5 @@ case ${1:-} in
   why|suggest)
     echo "ait $1 needs the shell plugin, which isn't loaded here. Run: ait doctor" >&2; exit 1 ;;
   *)
-    echo "usage: ait start|stop|restart|status|key|use <provider>|models|explain <command>|why|log|doctor|update" ;;
+    echo "usage: ait start|stop|restart|status|key|use <provider>|models|explain <command>|here|why|log|doctor|update" ;;
 esac

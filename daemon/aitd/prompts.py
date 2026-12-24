@@ -21,17 +21,26 @@ def explain_user(command: str, context: str) -> str:
     return f"Context:\n{context}\n\nCommand:\n{command}"
 
 
-SUGGEST_SYSTEM = """You autocomplete zsh command lines on macOS, like an IDE's inline completion.
+# Asks for the whole line, not only the missing part: small local models can continue a
+# command but are bad at working out which characters are left to add.
+SUGGEST_SYSTEM = """You complete zsh command lines on macOS. You get the start of a command line.
+Reply with the full, finished command line on a single line, beginning with exactly the text given.
 
-You get the text the user has typed so far. Reply with ONLY the characters that should come
-AFTER it to form a complete, likely, correct command. Do not repeat what was typed. No quotes
-around the answer, no explanation, no markdown, a single line.
-If the typed text ends mid-word, continue that word. If it ends with a space, start the next token.
-Prefer common, safe flags. If you have no confident completion, reply with exactly: <none>"""
+- Output only the command line: no explanation, no quotes around it, no markdown.
+- Add only what is very likely, and keep it short.
+- Use only files, folders and branches named in the context. Never invent names or placeholders.
+- If the line is already complete, or you aren't confident, reply with it unchanged.
+
+Examples:
+docker run -it ub => docker run -it ubuntu bash
+tar -xzf backup.tar.gz -C => tar -xzf backup.tar.gz -C .
+git log --one => git log --oneline
+ls -la => ls -la
+brew install => brew install"""
 
 
 def suggest_user(typed: str, context: str) -> str:
-    return f"Context:\n{context}\n\nTyped so far (complete it):\n{typed}"
+    return f"Context:\n{context}\n\nComplete this line:\n{typed}"
 
 
 GENERATE_SYSTEM = """You turn a plain-English request into ONE zsh command line for macOS.
@@ -43,6 +52,7 @@ RISK: <none, or one short sentence saying what could be lost or changed for good
 Rules:
 - macOS/BSD tools (BSD sed/find/stat, `open`, `pbcopy`, Homebrew `brew`), not GNU or Linux-only tools.
 - "here" / "this folder" means the current directory; use relative paths.
+- Fit the project in the context: use its package manager and its usual commands.
 - If several steps are needed, join them with && on one line.
 - Choose simple, readable names when the user doesn't give one (e.g. new-folder).
 - Prefer safe forms: `mkdir -p`, `cp -i`/`mv -i` when overwriting is possible, never `rm -rf /` or similar.

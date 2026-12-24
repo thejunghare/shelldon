@@ -1,7 +1,9 @@
 # Shelldon (Intelligence in Terminal): SI help inside your normal zsh prompt.
 #
-#   typing   grey "ghost" suggestion after the cursor: from your history instantly,
-#            from the SI after a short pause.  → or End accepts it.
+#   typing   grey "ghost" suggestion after the cursor: from your history or from what's
+#            here (branches, files, scripts) instantly, from the SI after a short pause.
+#            → or End accepts it, Option+→ accepts one word. On an empty prompt it's
+#            the likely next command, from the project you're in and what you just ran.
 #   Ctrl+E   on a typed command: explain it (first press still jumps to end of line).
 #            You can keep typing while it works; the answer prints above the prompt.
 #   # ...    type a request in plain English after #, press Return: the SI writes the
@@ -9,7 +11,7 @@
 #            Ctrl+G does the same for any line without the #.
 #   why      after a command fails: explains why, and puts the likely fix on the prompt.
 #            Also takes output from a pipe:  make 2>&1 | why
-#   ait      helper command: ait start|stop|restart|status|key|use|models|suggest on|off|explain <cmd>|why|log|doctor|update
+#   ait      helper command: ait start|stop|restart|status|key|use|models|suggest on|off|explain <cmd>|here|why|log|doctor|update
 #
 # Settings (set before sourcing):
 #   AIT_EXPLAIN_KEY     key binding for explain              (default: ^E)
@@ -17,6 +19,8 @@
 #   AIT_AI_SUGGEST      1 = ask the SI when history has none (default: 1)
 #   AIT_SUGGEST_DELAY   pause in seconds before asking the SI (default: 0.8)
 #   AIT_SUGGEST_STYLE   highlight for the ghost text          (default: fg=8)
+#   AIT_NEXT            1 = predict the next command on an empty prompt (default: 1)
+#   AIT_PROJECT_HINT    1 = one line about a project when you cd into it (default: 1)
 #   AIT_WHY_SCREEN      1 = `why` reads the end of the terminal screen  (default: 1)
 #   AIT_CONFIRM         risky = run safe SI commands at once, ask y/n for risky ones;
 #                       all = always ask                      (default: risky)
@@ -114,11 +118,13 @@ _ait_request() {
 typeset -g _ait_explain_fd=0 _ait_explain_t0=0
 
 _ait_print_above() {
-  # Print text above the prompt, keeping the line being edited intact. Called from
-  # a zle -F handler, so the prompt must be redrawn explicitly afterwards.
+  # Print text above the prompt, keeping the line being edited intact. Any status message
+  # must be gone from the screen first, and the prompt redrawn with -R, not reset-prompt:
+  # otherwise zsh moves up a row when it redraws and wipes the last line printed here.
+  zle -R ""
+  zle -R
   zle -I
   print -r -- "$1"
-  zle reset-prompt
   zle -R
 }
 
@@ -250,7 +256,10 @@ bindkey '^G' ait-generate
 # --- ghost suggestions -------------------------------------------------------
 
 typeset -g _ait_ghost= _ait_seen= _ait_suggest_for=
-typeset -g _ait_timer_fd=0 _ait_suggest_fd=0
+typeset -g _ait_timer_fd=0 _ait_suggest_fd=0 _ait_local_fd=0 _ait_next_fd=0
+typeset -g _ait_ran= _ait_ran_status=0 _ait_in=$PWD    # last command (any), folder of the last prompt
+typeset -gA _ait_introduced=()                # folders whose hint was shown, this session
+typeset -gA _ait_failed=()                    # command line -> exit status, this session
 
 _ait_show_ghost() {
   _ait_ghost=$1
@@ -267,25 +276,56 @@ _ait_hide_ghost() {
 
 _ait_cancel_suggest() {
   local fd
-  for fd in $_ait_timer_fd $_ait_suggest_fd; do
+  for fd in $_ait_timer_fd $_ait_suggest_fd $_ait_local_fd $_ait_next_fd; do
     (( fd )) || continue
     zle -F $fd 2>/dev/null
     exec {fd}<&-
   done
-  _ait_timer_fd=0 _ait_suggest_fd=0
+  _ait_timer_fd=0 _ait_suggest_fd=0 _ait_local_fd=0 _ait_next_fd=0
 }
 
-# Newest history entry that starts with $1 (and is longer); the remainder goes in REPLY.
+# Whether a history entry is worth offering here: not a mistyped command, not a cd to a
+# folder that isn't there.
+_ait_history_fits() {
+  local -a words=(${(z)1})
+  [[ ${_ait_failed[$1]} != 127 ]] || return 1
+  [[ $words[1] != [[:alnum:]_.-]## ]] || whence -- $words[1] >/dev/null || return 1
+  if [[ $words[1] == cd && $#words -eq 2 && $words[2] != [-+]* && $words[2] != *[\$\`\*]* ]]; then
+    local dir=${(Q)words[2]}
+    [[ $dir == '~'(|/*) ]] && dir=$HOME${dir#\~}
+    [[ -d $dir ]] || return 1
+  fi
+}
+
+# Newest fitting history entry that starts with $1 (and is longer); the remainder goes in
+# REPLY. One that failed this session is only used when nothing else matches.
 _ait_history_suffix() {
-  local prefix=$1 k
+  setopt localoptions extendedglob
+  local prefix=$1 k failed= tries=0
   local -a keys
   keys=(${(k)history[(R)${(b)prefix}?*]})
   for k in ${(On)keys}; do
     [[ $history[$k] == *$'\n'* ]] && continue
+    (( ++tries > 50 )) && break
+    _ait_history_fits "$history[$k]" || continue
+    if [[ -n ${_ait_failed[$history[$k]]} ]]; then
+      failed=${failed:-$history[$k]}
+      continue
+    fi
     REPLY=${history[$k]#"$prefix"}
     return 0
   done
-  return 1
+  [[ -n $failed ]] || return 1
+  REPLY=${failed#"$prefix"}
+}
+
+# The SI is only asked to finish a real command's arguments, not prose or half a name.
+_ait_worth_asking() {
+  setopt localoptions extendedglob
+  (( AIT_AI_SUGGEST && ${#BUFFER} >= 3 )) || return 1
+  local -a words=(${(z)BUFFER})
+  [[ $BUFFER == [[:space:]]#[^[:space:]]##[[:space:]]* && $words[1] != \#* ]] || return 1
+  whence -- ${(Q)words[1]} >/dev/null
 }
 
 _ait_on_redraw() {
@@ -307,11 +347,29 @@ _ait_on_redraw() {
 
   if _ait_history_suffix "$BUFFER"; then
     _ait_show_ghost "$REPLY"
-  elif (( AIT_AI_SUGGEST && ${#BUFFER} >= 3 )) && [[ $BUFFER != \#* ]]; then
-    _ait_suggest_for=$BUFFER                  # wait for a pause in typing, then ask
-    exec {_ait_timer_fd}< <(sleep $AIT_SUGGEST_DELAY; print .)
-    zle -F -w $_ait_timer_fd _ait_timer_fired
+  elif _ait_worth_asking; then
+    _ait_suggest_for=$BUFFER
+    if _ait_send complete "$BUFFER"; then     # what's here first: instant, stays on this Mac
+      _ait_local_fd=$REPLY
+      zle -F -w $_ait_local_fd _ait_local_ready
+    fi
   fi
+}
+
+_ait_local_ready() {
+  local fd=$1 out=
+  zle -F $fd
+  IFS= read -r -d '' -u $fd out
+  exec {fd}<&-
+  _ait_local_fd=0
+  _ait_still_wanted || return
+  if [[ -n $out && $out != ERR:* ]]; then
+    _ait_show_ghost "${out%%$'\n'*}"
+    zle -R
+    return
+  fi
+  exec {_ait_timer_fd}< <(sleep $AIT_SUGGEST_DELAY; print .)   # a pause in typing, then ask
+  zle -F -w $_ait_timer_fd _ait_timer_fired
 }
 
 _ait_still_wanted() {
@@ -352,6 +410,15 @@ _ait_accept_or() {
     zle $1
   fi
 }
+# Option+→ accepts the next word (or folder) of the ghost; the rest stays.
+_ait_accept_word() {
+  if [[ -n $_ait_ghost && $CURSOR -eq ${#BUFFER} && $_ait_ghost =~ '^[[:space:]]*[^[:space:]/]*/?' ]]; then
+    BUFFER+=$MATCH
+    CURSOR=${#BUFFER}
+  else
+    zle .forward-word
+  fi
+}
 _ait_accept_forward_char() { _ait_accept_or .forward-char }
 _ait_accept_end_of_line()  { _ait_accept_or .end-of-line }
 
@@ -369,10 +436,70 @@ _ait_line_init() {
   _ait_seen=
   _ait_cancel_suggest
   _ait_hide_ghost
+  _ait_ask_next
+}
+
+# --- the next command, on an empty prompt ------------------------------------
+# The daemon reads the folder you're in and guesses from that, the last command and what
+# you usually run after it. It all stays on this Mac.
+
+# Commands that followed $1 at least twice in your history, most often first, in reply.
+_ait_habits() {
+  setopt localoptions extendedglob
+  local k next n=0
+  local -A count
+  local -a keys
+  reply=()
+  [[ -n $1 && $1 != *$'\n'* ]] || return
+  keys=(${(k)history[(R)${(b)1}]})
+  for k in ${(On)keys}; do
+    (( ++n > 50 )) && break
+    next=${history[$((k + 1))]}
+    [[ -n $next && $next != "$1" && $next != *$'\n'* && $next != [[:space:]]#\#* ]] || continue
+    count[$next]=$(( ${count[$next]:-0} + 1 ))
+  done
+  for next n in "${(@kv)count}"; do
+    (( n > 1 )) && reply+=("$n"$'\t'"$next")
+  done
+  reply=("${(@)${(@On)reply}#*$'\t'}")
+}
+
+_ait_ask_next() {
+  (( AIT_SUGGEST && AIT_AI_SUGGEST )) || return
+  local entered=0
+  local -a reply
+  if [[ $PWD != "$_ait_in" ]]; then
+    _ait_in=$PWD entered=1
+  fi
+  (( ${AIT_NEXT:-1} || (entered && ${AIT_PROJECT_HINT:-1}) )) || return
+  _ait_habits "$_ait_ran"
+  _ait_send next "$_ait_ran_status"$'\x1f'"$_ait_ran"$'\x1f'"$VIRTUAL_ENV"$'\x1f'"$entered"$'\x1f'"${(pj:\x1f:)reply[1,5]}" || return
+  _ait_next_fd=$REPLY
+  zle -F -w $_ait_next_fd _ait_next_ready
+}
+
+_ait_next_ready() {
+  local fd=$1 out=
+  zle -F $fd
+  IFS= read -r -d '' -u $fd out
+  exec {fd}<&-
+  _ait_next_fd=0
+  [[ $out == *$'\x1f'* ]] || return                 # an error, or an older daemon
+  local next=${out%%$'\x1f'*} about=${out#*$'\x1f'}
+  if [[ -n $about && -z ${_ait_introduced[$PWD]} ]] && (( ${AIT_PROJECT_HINT:-1} )); then
+    _ait_introduced[$PWD]=1
+    _ait_print_above $'  \e[2m'"$about"$'\e[0m'
+  fi
+  [[ -n $next && -z $BUFFER ]] && (( ${AIT_NEXT:-1} )) || return
+  _ait_show_ghost "$next"
+  zle -R
 }
 
 zle -N _ait_timer_fired
 zle -N _ait_suggest_ready
+zle -N _ait_local_ready
+zle -N _ait_next_ready
+zle -N _ait_accept_word
 zle -N _ait_accept_forward_char
 zle -N _ait_accept_end_of_line
 zle -N accept-line _ait_accept_line
@@ -387,6 +514,8 @@ for _ait_km in emacs viins; do
   bindkey -M $_ait_km '^[[C' _ait_accept_forward_char   # →
   bindkey -M $_ait_km '^[OC' _ait_accept_forward_char   # → (application mode)
   bindkey -M $_ait_km '^F'   _ait_accept_forward_char
+  bindkey -M $_ait_km '^[f'     _ait_accept_word        # Option+→ (Terminal.app)
+  bindkey -M $_ait_km '^[[1;3C' _ait_accept_word        # Option+→ (iTerm2 and others)
   bindkey -M $_ait_km '^[[F' _ait_accept_end_of_line    # End
   bindkey -M $_ait_km '^[OF' _ait_accept_end_of_line
 done
@@ -403,9 +532,14 @@ _ait_preexec() { _ait_cmd=$1 }
 
 _ait_precmd() {
   local st=$?                                  # must stay first
+  _ait_ran=$_ait_cmd _ait_ran_status=$st
   [[ -n $_ait_cmd ]] || return 0
-  if [[ ${${(z)_ait_cmd}[1]} != (why|ait) ]]; then
+  local -a words=(${(z)_ait_cmd})             # an array: a lone word would index by letter
+  if [[ $words[1] != (why|ait) ]]; then
     _ait_last_cmd=$_ait_cmd _ait_last_status=$st
+    # Remembered so suggestions prefer commands that worked. Ctrl+C isn't a failure.
+    (( st == 130 )) && st=0
+    _ait_failed[$_ait_cmd]=${st:#0}
   fi
   _ait_cmd=
 }
@@ -486,8 +620,9 @@ ait() {
         *)   print "usage: ait suggest on|history|off" ;;
       esac ;;
     models)  _ait_request models "" ;;
+    here)    _ait_request here "$VIRTUAL_ENV" ;;
     log)     tail -n 50 ~/Library/Logs/ai-terminal.log ;;
     key|use|doctor|update) $AIT_ROOT/bin/ait "$@" ;;   # shared with bash: lives in bin/ait
-    *)       print "usage: ait start|stop|restart|status|key|use <provider>|models|suggest on|history|off|explain <command>|why|log|doctor|update" ;;
+    *)       print "usage: ait start|stop|restart|status|key|use <provider>|models|suggest on|history|off|explain <command>|here|why|log|doctor|update" ;;
   esac
 }

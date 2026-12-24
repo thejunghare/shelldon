@@ -17,6 +17,11 @@ class DiskCache:
         except (OSError, ValueError):
             pass
 
+    def keep(self, wanted) -> None:
+        """Forget entries whose key isn't wanted, e.g. ones from an older format."""
+        for key in [k for k in self._data if not wanted(k)]:
+            del self._data[key]
+
     def get(self, key: str):
         if key in self._data:
             self._data.move_to_end(key)

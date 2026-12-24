@@ -14,7 +14,7 @@ import os
 import signal
 import sys
 
-from . import __version__, explain, generate, llm, suggest, why
+from . import __version__, explain, generate, llm, predict, project, suggest, why
 
 SOCK_PATH = os.environ.get("AIT_SOCK", os.path.expanduser("~/.ai-terminal.sock"))
 PID_PATH = SOCK_PATH + ".pid"
@@ -57,6 +57,12 @@ async def _dispatch(kind: str, cwd: str, payload: str) -> str:
         return await generate.generate(payload, cwd)
     if kind == "suggest":
         return await suggest.suggest(payload, cwd)
+    if kind == "complete":
+        return await suggest.complete(payload, cwd)
+    if kind == "next":
+        return await asyncio.to_thread(predict.reply, payload, cwd)
+    if kind == "here":
+        return await asyncio.to_thread(project.here, cwd, payload)
     if kind == "why":
         return await why.why(payload, cwd, int(option) if option.isdigit() else 80)
     raise ValueError(f"unknown request type: {kind}")
@@ -65,7 +71,7 @@ async def _dispatch(kind: str, cwd: str, payload: str) -> str:
 async def _handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
     try:
         kind, cwd, payload = await asyncio.wait_for(_read_request(reader), timeout=5)
-        if not kind.startswith("suggest"):          # suggestions fire on every pause
+        if not kind.startswith(("suggest", "complete", "next")):   # these fire as you type
             log.info("request %s", kind)
         reply = await _dispatch(kind, cwd, payload)
     except asyncio.CancelledError:

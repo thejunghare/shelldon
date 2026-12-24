@@ -507,6 +507,13 @@ def _provider() -> tuple[str, str]:
                      "local model server such as Ollama (brew install ollama).")
 
 
+def is_local() -> bool:
+    """Whether requests go to a model server on this very Mac (not a lab machine)."""
+    provider, _ = _provider()
+    return provider in LOCAL and urlparse(PROVIDERS[provider].base_url).hostname in (
+        "localhost", "127.0.0.1", "::1")
+
+
 def use(provider: str) -> str:
     """`ait use <provider>`: remember which provider to use (auto = first available)."""
     provider = provider.strip().lower()

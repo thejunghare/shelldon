@@ -4,6 +4,8 @@ import platform
 import re
 import subprocess
 
+from . import complete, project
+
 # Patterns that look like credentials, with their replacements.
 # Matches are replaced before anything leaves the machine.
 _SECRET_PATTERNS = [
@@ -57,4 +59,20 @@ def describe(cwd: str) -> str:
     ]
     if branch := _git_branch(cwd):
         lines.append(f"Git branch: {branch}")
+    if kind := project.read(cwd).kind:
+        lines.append(f"Project: {kind}")
     return redact("\n".join(lines))
+
+
+def surroundings(cwd: str, limit: int = 30) -> str:
+    """Names of files here and of git branches, for models running on this Mac only."""
+    try:
+        names = sorted(n for n in os.listdir(cwd) if not n.startswith(".") and n.isprintable())
+    except OSError:
+        names = []
+    lines = [f"Files here: {', '.join(names[:limit]) or '(none)'}"]
+    if scripts := complete.scripts(cwd):
+        lines.append(f"package.json scripts: {', '.join(scripts[:15])}")
+    if found := complete.branches(cwd):
+        lines.append(f"Git branches: {', '.join(found[:10])}")
+    return "\n" + redact("\n".join(lines))

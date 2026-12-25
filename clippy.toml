@@ -1,0 +1,4 @@
+# Library code returns errors; tests may stop at the first surprise.
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-unwrap-in-tests = true

@@ -1,6 +1,6 @@
 """Records docs/demo.svg: a real zsh, the real daemon and a model on this Mac.
 
-    .venv/bin/python docs/record_demo.py [model]
+    cargo build --release && python3 docs/record_demo.py [model]
 
 Nothing on screen is written by hand except the typed keys. It runs in a throwaway home
 folder, so none of your own settings, habits or files appear.
@@ -21,6 +21,7 @@ import termios
 import time
 
 ROOT = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+AIT = f"{ROOT}/target/release/ait"
 ROWS, COLS = 24, 84
 CW, LH, PAD, TOP = 8.43, 19, 18, 40
 COLOURS = {30: "#484f58", 31: "#ff7b72", 32: "#7ee787", 33: "#e3b341", 34: "#79c0ff", 35: "#d2a8ff",
@@ -162,9 +163,9 @@ def record(model: str) -> list[tuple[float, list, tuple]]:
     with open(os.path.join(home, ".zshrc"), "w") as f:
         f.write(f"PS1='%1~ %% '\nunsetopt beep\nPROMPT_EOL_MARK=\nsource '{ROOT}/plugin/ai-terminal.zsh'\n")
     env = {"HOME": home, "TERM": "xterm-256color", "LANG": "en_US.UTF-8", "PATH": os.environ["PATH"],
-           "AIT_SOCK": f"{home}/s", "AIT_PYTHON": sys.executable, "AIT_PROVIDER": "ollama",
-           "AIT_OLLAMA_MODEL": model, "AIT_WHY_SCREEN": "0", "AIT_NEXT": "0", "PYTHONPATH": f"{ROOT}/daemon"}
-    daemon = subprocess.Popen([sys.executable, "-m", "aitd"], env=env, cwd=home)
+           "AIT_SOCK": f"{home}/s", "AIT_BIN": AIT, "AIT_PROVIDER": "ollama",
+           "AIT_OLLAMA_MODEL": model, "AIT_WHY_SCREEN": "0", "AIT_NEXT": "0"}
+    daemon = subprocess.Popen([AIT, "daemon"], env=env, cwd=home)
     subprocess.run(["curl", "-s", "localhost:11434/api/generate", "-d", f'{{"model": "{model}"}}'],
                    capture_output=True)                          # load the model first
     pid, fd = pty.fork()

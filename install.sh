@@ -1,77 +1,106 @@
 #!/usr/bin/env bash
-# Installs Shelldon: creates a venv for the daemon and hooks the plugin into zsh and bash.
+# Installs Shelldon: builds the program and loads the plugin in zsh and bash.
+# `ait update` runs it again with --quiet.
 set -euo pipefail
-QUIET=0; [[ ${1:-} == --quiet ]] && QUIET=1     # `ait update` runs this again quietly
-say() { (( QUIET )) || echo "$@"; }
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PY="${PYTHON:-python3}"
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+QUIET=0
+[[ ${1:-} == --quiet ]] && QUIET=1
 
-"$PY" -c 'import sys; sys.exit(sys.version_info < (3, 10))' \
-  || { echo "Python 3.10+ required"; exit 1; }
-
-VENV_PY="$ROOT/.venv/bin/python"
-# Subshell so a crashing interpreter from a broken venv doesn't print "Segmentation fault"
-if ( "$VENV_PY" -c 'import anthropic' ) >/dev/null 2>&1; then
-  say "→ Reusing existing virtualenv in $ROOT/.venv"
-else
-  echo "→ Creating virtualenv in $ROOT/.venv"
-  # --clear rebuilds a half-made or stale venv instead of patching it in place
-  "$PY" -m venv --clear "$ROOT/.venv" || {
-    echo "Could not create the virtualenv. Try: rm -rf \"$ROOT/.venv\" and run install.sh again."
-    exit 1
-  }
-fi
-"$VENV_PY" -m pip install --quiet --disable-pip-version-check -r "$ROOT/requirements.txt"
-
-# Hook the plugin into zsh and bash, so either shell works.
-add_line() {   # add_line <file> <line>
-  if ! grep -qF "$2" "$1" 2>/dev/null; then
-    if [[ -e $1 && ! -w $1 ]]; then        # e.g. a profile an installer created with sudo
-      echo "⚠︎ Can't add Shelldon to ${1/#"$HOME"/\~}: it's owned by $(stat -f %Su "$1")."
-      echo "  Fix: sudo chown $USER \"$1\"   then run this installer again."
-      return 0
+# Prints where cargo is. Rust's own installer and Homebrew don't always put it on the PATH.
+find_cargo() {
+  local place
+  for place in "$(command -v cargo || true)" "${CARGO_HOME:-$HOME/.cargo}/bin/cargo" \
+               /opt/homebrew/opt/rustup/bin/cargo /usr/local/opt/rustup/bin/cargo; do
+    if [[ -n $place ]] && "$place" --version >/dev/null 2>&1; then
+      echo "$place"
+      return
     fi
-    echo "→ Adding Shelldon to ${1/#"$HOME"/\~}"
-    printf '\n# Shelldon\n%s\n' "$2" >> "$1"
+  done
+  return 1
+}
+
+build() {
+  local cargo
+  if ! cargo=$(find_cargo); then
+    echo "Shelldon is written in Rust and needs it once, to build itself." >&2
+    echo "Install it from https://rustup.rs (or: brew install rust), then run this again:" >&2
+    echo "  $ROOT/install.sh" >&2
+    exit 1
+  fi
+  echo "→ Building Shelldon (about a minute the first time)"
+  # cargo starts its helpers by name, so its own folder must be on the PATH.
+  PATH=$(dirname "$cargo"):$PATH "$cargo" build --release --locked --quiet \
+    --manifest-path "$ROOT/Cargo.toml" --target-dir "$ROOT/target"
+}
+
+# add_line <file> <line>: adds a line to a startup file, once.
+add_line() {
+  local file=$1 line=$2 name=${1/#"$HOME"/\~}
+  grep -qF "$line" "$file" 2>/dev/null && return
+  if [[ -e $file && ! -w $file ]]; then       # e.g. a profile an installer made with sudo
+    echo "⚠︎ Can't add Shelldon to $name: it's owned by $(stat -f %Su "$file")."
+    echo "  Fix: sudo chown $USER \"$file\"   then run this installer again."
+    return
+  fi
+  echo "→ Adding Shelldon to $name"
+  printf '\n# Shelldon\n%s\n' "$line" >>"$file"
+}
+
+# Prints the file login bash (Terminal.app) reads: the first of these that exists. A new
+# ~/.bash_profile must never hide an existing ~/.profile.
+bash_profile() {
+  local file
+  for file in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+    if [[ -f $file ]]; then
+      echo "$file"
+      return
+    fi
+  done
+  echo "$HOME/.bash_profile"
+}
+
+load_plugins() {
+  local for_bash="source \"$ROOT/plugin/ai-terminal.bash\""
+  add_line "$HOME/.zshrc" "source \"$ROOT/plugin/ai-terminal.zsh\""
+  add_line "$HOME/.bashrc" "$for_bash"        # bash that isn't a login shell
+  add_line "$(bash_profile)" "[ -n \"\$BASH_VERSION\" ] && $for_bash"
+}
+
+# Makes `ait` a real command, so it works in any shell and before the plugin loads
+# (`ait doctor` explains why it didn't).
+link_command() {
+  local file line
+  mkdir -p "$HOME/.local/bin"
+  ln -sf "$ROOT/bin/ait" "$HOME/.local/bin/ait"
+  case ":$PATH:" in *":$HOME/.local/bin:"*) return ;; esac
+  # shellcheck disable=SC2016  # the startup file expands it
+  line='case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac'
+  for file in "$HOME/.zshrc" "$HOME/.bashrc" "$(bash_profile)"; do
+    add_line "$file" "$line"
+  done
+}
+
+say_what_next() {
+  cat <<'EOF'
+
+Done. This is a one-time setup: every new terminal tab loads Shelldon by itself.
+Later, to get new versions: ait update     If something seems off: ait doctor
+
+Next:
+  1. Open a new terminal tab
+  2. Run: ait key        # paste a key (Anthropic, OpenRouter, Groq, …); saved in Keychain
+     or:  ait use        # pick a model server on this Mac, such as Ollama
+  3. Type: # make a new folder here      (then Return)
+EOF
+  if [[ $(ps -o comm= -p "$PPID" 2>/dev/null) == *bash ]]; then
+    echo
+    echo "You're in bash: plain-English requests, why and ait all work. Suggestions as you"
+    echo "type need zsh, and Ctrl+E / Ctrl+G need bash 4+ (brew install bash)."
   fi
 }
-add_line "$HOME/.zshrc" "source \"$ROOT/plugin/ai-terminal.zsh\""
-# Interactive non-login bash reads ~/.bashrc; login bash (Terminal.app) reads the first
-# of these that exists. Never create ~/.bash_profile over an existing ~/.profile.
-BASH_LINE="source \"$ROOT/plugin/ai-terminal.bash\""
-add_line "$HOME/.bashrc" "$BASH_LINE"
-for f in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile" ""; do
-  [[ -z $f || -f $f ]] && break
-done
-BASH_PROFILE=${f:-$HOME/.bash_profile}
-add_line "$BASH_PROFILE" "[ -n \"\$BASH_VERSION\" ] && $BASH_LINE"
 
-# `ait` as a real command in ~/.local/bin, so it works in any shell and even before the
-# plugin loads (`ait doctor` explains why it didn't).
-mkdir -p "$HOME/.local/bin"
-ln -sf "$ROOT/bin/ait" "$HOME/.local/bin/ait"
-case ":$PATH:" in
-  *":$HOME/.local/bin:"*) ;;
-  *) PATH_LINE='case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac'
-     for rc in "$HOME/.zshrc" "$HOME/.bashrc" "$BASH_PROFILE"; do add_line "$rc" "$PATH_LINE"; done ;;
-esac
-(( QUIET )) && exit 0
-
-echo
-echo "Done. This is a one-time setup: every new terminal tab loads Shelldon by itself."
-echo "Later, to get new versions: ait update     If something seems off: ait doctor"
-echo
-echo "Next:"
-echo "  1. Open a new terminal tab"
-echo "  2. Run: ait key        # paste an NVIDIA (nvapi-...) or Anthropic key; saved in Keychain"
-echo "  3. Type: # make a new folder here      (then Return)"
-
-PARENT_SHELL="$(ps -o comm= -p "$PPID" 2>/dev/null || true)"
-PARENT_SHELL="${PARENT_SHELL#-}"          # login shells show up as "-bash" / "-zsh"
-PARENT_SHELL="${PARENT_SHELL##*/}"
-if [[ "$PARENT_SHELL" == bash ]]; then
-  echo
-  echo "You're in bash: plain-English requests, why and ait all work. Suggestions as you"
-  echo "type need zsh, and Ctrl+E / Ctrl+G need bash 4+ (brew install bash)."
-fi
+build
+load_plugins
+link_command
+(( QUIET )) || say_what_next

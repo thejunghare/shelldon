@@ -1,0 +1,57 @@
+[package]
+name = "shelldon"
+version = "0.4.0"
+edition = "2024"
+rust-version = "1.88"
+description = "SI help inside your normal zsh or bash prompt on macOS"
+repository = "https://github.com/thejunghare/shelldon"
+license = "MIT"
+readme = "README.md"
+keywords = ["terminal", "zsh", "bash", "macos", "llm"]
+categories = ["command-line-utilities"]
+publish = false
+
+[lib]
+name = "shelldon"
+
+[[bin]]
+name = "ait"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+env_logger = { version = "0.11.13", default-features = false, features = ["humantime"] }
+fancy-regex = "0.22.0"
+futures-util = { version = "0.3.34", default-features = false }
+indexmap = { version = "2.15.0", features = ["serde"] }
+log = "0.4.35"
+regex = "1.13.2"
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "native-tls", "system-proxy"] }
+rpassword = "8.0.0"
+rustix = { version = "1.1.7", features = ["fs", "process", "termios", "stdio"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+shlex = "2.0.1"
+textwrap = "0.16.4"
+thiserror = "2.0.24"
+tokio = { version = "1.55.0", features = ["rt", "net", "time", "io-util", "signal", "sync", "macros"] }
+unicode-width = "0.2.3"
+
+[dev-dependencies]
+portable-pty = "0.9.0"
+tempfile = "3.27.0"
+
+[profile.release]
+strip = true
+lto = "thin"
+
+[lints.rust]
+missing_docs = "warn"
+unsafe_code = "forbid"
+
+[lints.clippy]
+dbg_macro = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+unwrap_used = "warn"

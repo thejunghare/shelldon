@@ -5,21 +5,31 @@ on:
     branches: [main]
   pull_request:
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
-  test:
+  rust:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Install dependencies
-        run: pip install -r requirements.txt
-      - name: Unit tests
-        run: python -m unittest discover -v tests
-      - name: zsh plugin syntax
-        run: zsh -n plugin/ai-terminal.zsh
-      - name: bash plugin syntax (macOS bash 3.2 and Homebrew-era bash)
-        run: /bin/bash --version | head -1 && /bin/bash -n plugin/ai-terminal.bash && /bin/bash -n bin/ait && bash -n plugin/ai-terminal.bash
-      - name: Shell scripts syntax
-        run: bash -n install.sh && bash -n scripts/setup-github.sh
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - name: Format
+        run: cargo fmt --check
+      - name: Lints
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Tests (unit tests, the real daemon, and both plugins in a real terminal)
+        run: cargo test --locked
+
+  shell:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: zsh syntax
+        run: for file in plugin/ai-terminal.zsh plugin/zsh/*.zsh; do zsh -n "$file" || exit 1; done
+      - name: bash syntax, with the bash 3.2 of macOS
+        run: |
+          for file in plugin/ai-terminal.bash plugin/bash/*.bash bin/ait install.sh scripts/*.sh; do
+            /bin/bash -n "$file" || exit 1
+          done

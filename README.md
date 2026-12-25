@@ -54,12 +54,12 @@ So Shelldon is a small, free, open-source plugin for zsh and bash. Bring your ow
 | **zsh and bash** | Works in both, including the bash 3.2 that ships with macOS. |
 | **Safety first** | A local risk check flags deletes, overwrites, `sudo`, `git reset --hard`, recursive permission changes, stopping processes and `curl \| sh`, whatever the SI says. It works from a list of patterns, so [it can miss some](#privacy--safety). |
 | **Private by design** | API key in the macOS Keychain, secrets redacted before anything leaves your Mac, shell history never sent. |
-| **Fast** | A small background daemon keeps connections warm, answers are cached on disk, and stale requests are cancelled as you type. |
+| **Fast** | Written in Rust: suggestions from your Mac take about a millisecond. A small background daemon keeps connections warm, answers are cached on disk, and stale requests are cancelled as you type. |
 | **17 AI providers** | Local models (Ollama, LM Studio/MLX, llama.cpp, Jan, exo and more: free, offline, nothing leaves your Mac) or cloud APIs (Anthropic, OpenRouter, Groq, Cerebras, Gemini, Together, Fireworks, NVIDIA). Switch any time with `ait use`. |
 
 ## Quick start
 
-**Requirements:** macOS, zsh or bash, Python 3.10+.
+**Requirements:** macOS, zsh or bash, and [Rust](https://rustup.rs) 1.88+ (`brew install rust`), used once to build Shelldon.
 
 ```bash
 git clone https://github.com/thejunghare/shelldon.git ~/shelldon
@@ -84,7 +84,7 @@ ait use ollama
 
 See [AI providers and models](#ai-providers-and-models) for details.
 
-**Updating:** `ait update` pulls the latest version and restarts the daemon. No need to run `install.sh` again.
+**Updating:** `ait update` pulls the latest version, builds it and restarts the daemon. No need to run `install.sh` again.
 **Something not working?** `ait doctor` checks your setup and says how to fix each problem.
 
 ## zsh or bash?
@@ -234,7 +234,7 @@ Type a command, **don't press Enter**, press `Ctrl+E`. If the cursor is mid-line
 | `ait why` | Same as `why`, if another `why` command already exists |
 | `ait start` / `stop` / `restart` | Manage the background daemon (it starts automatically) |
 | `ait log` | Show the daemon log |
-| `ait doctor` | Check the setup: Python, shell, startup files, PATH, API key, daemon |
+| `ait doctor` | Check the setup: shell, startup files, PATH, API key, daemon |
 | `ait update` | Update to the latest version and restart |
 
 ## AI providers and models
@@ -322,7 +322,7 @@ Model variables are in [AI providers and models](#ai-providers-and-models).
 
 ## How good is it?
 
-[`tests/bench.py`](tests/bench.py) gives Shelldon 40 plain-English requests, runs each command in a sandbox and checks the result, three times each. The same model, asked directly, gets the same requests:
+[The benchmark](examples/bench/main.rs) gives Shelldon 40 plain-English requests, runs each command in a sandbox and checks the result, three times each. The same model, asked directly, gets the same requests:
 
 | | Shelldon | Model alone |
 |---|:-:|:-:|
@@ -353,38 +353,36 @@ See [SECURITY.md](SECURITY.md) for details and how to report a vulnerability.
 flowchart LR
     subgraph shell["Your terminal (Terminal.app / iTerm2 / tmux)"]
         direction TB
-        zsh["<b>zsh plugin</b><br/>ai-terminal.zsh<br/>key bindings · ghost text<br/>why · # requests"]
-        bash["<b>bash plugin</b><br/>ai-terminal.bash<br/>PROMPT_COMMAND · bind -x<br/>why · # requests"]
-        client["aitd.client<br/>(bash has no sockets)"]
-        bash --> client
+        zsh["<b>zsh plugin</b><br/>plugin/zsh<br/>key bindings · ghost text<br/>why · # requests"]
+        bash["<b>bash plugin</b><br/>plugin/bash<br/>PROMPT_COMMAND · bind -x<br/>why · # requests"]
+        ait["<b>ait</b><br/>commands · menus<br/>client for bash"]
+        bash --> ait
     end
 
-    subgraph daemon["aitd — local Python daemon"]
+    subgraph daemon["ait daemon (Rust)"]
         direction TB
-        server["server.py<br/>request router"]
-        tasks["explain · generate<br/>suggest · why"]
-        guard["context.py<br/>redaction + context"]
-        risk["generate.py<br/>local risk check"]
-        cache[("disk cache<br/>~/.cache/ai-terminal")]
-        llm["llm.py<br/>provider + model choice<br/>live catalog · busy-model fallback"]
-        server --> tasks
-        tasks --> guard --> llm
-        tasks <--> cache
-        tasks --> risk
+        server["daemon<br/>socket + request router"]
+        here["complete · predict<br/>project · habits<br/>(this Mac only, no AI)"]
+        ask["ask<br/>explain · generate<br/>suggest · why"]
+        guard["privacy + risk<br/>redaction · local risk check"]
+        store[("storage<br/>~/.cache/ai-terminal")]
+        llm["llm<br/>provider + model choice<br/>live catalog · busy-model fallback"]
+        server --> here
+        server --> ask --> llm
+        ask --- guard
+        here --- store
+        ask --- store
     end
 
     keychain[("macOS Keychain<br/>API keys")]
-    subgraph cloud["Cloud APIs (your key)"]
-        direction TB
-        anthropic["Anthropic · OpenRouter<br/>Groq · Cerebras · Gemini<br/>Together · Fireworks · NVIDIA"]
-    end
-    ollama["Local servers on your Mac<br/>Ollama · LM Studio · mlx-lm<br/>llama.cpp · llamafile · LocalAI<br/>Jan · GPT4All · exo"]
+    cloud["Cloud APIs (your key)<br/>Anthropic · OpenRouter<br/>Groq · Cerebras · Gemini<br/>Together · Fireworks · NVIDIA"]
+    local["Local servers on your Mac<br/>Ollama · LM Studio · mlx-lm<br/>llama.cpp · llamafile · LocalAI<br/>Jan · GPT4All · exo"]
 
     zsh -- "Unix socket<br/>~/.ai-terminal.sock (600)" --> server
-    client -- "Unix socket" --> server
+    ait -- "Unix socket" --> server
     llm --> keychain
     llm -- HTTPS --> cloud
-    llm -- "localhost, nothing leaves your Mac" --> ollama
+    llm -- "localhost, nothing leaves your Mac" --> local
 ```
 
 **What happens when you type `# make a folder` and press Return:**
@@ -393,7 +391,7 @@ flowchart LR
 sequenceDiagram
     participant U as You
     participant P as Shell plugin
-    participant D as aitd daemon
+    participant D as ait daemon
     participant M as Model (cloud or Ollama)
     U->>P: # make a folder ⏎
     P->>D: generate · cwd · request (Unix socket)

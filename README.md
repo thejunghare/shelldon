@@ -55,6 +55,8 @@ So Shelldon is a small, free, open-source plugin for zsh and bash. Bring your ow
 | **Why did that fail?** | Type `why` after an error. You get the cause in one line and the likely fix, ready to run. |
 | **Explain any command** | Press `Ctrl+E` before running something. A quiet, native-looking breakdown appears above your prompt. |
 | **Suggestions as you type** | Grey ghost text after the cursor: instantly from your history, git branches, changed files, folders and npm scripts, and from the SI after a short pause. Press `→` to accept. (zsh) |
+| **Learns your habits** | Predictions follow what you really run, where, and in what order. It's kept in a private file on your Mac; `ait me` shows it, `ait forget` deletes it. |
+| **A menu when you want one** | `Tab` on an empty prompt lists what you might want next. Arrows or typing to choose. (zsh) |
 | **Knows your project** | `cd` into a project and Shelldon reads it: what it is, whether it's set up, and what you'd do next, waiting in grey on the empty prompt. `ait here` shows the full picture. |
 | **zsh and bash** | Works in both, including the bash 3.2 that ships with macOS. |
 | **Safety first** | A local risk check flags deletes, overwrites, `sudo`, `git reset --hard`, recursive permission changes, stopping processes and `curl \| sh`, whatever the SI says. |
@@ -103,6 +105,7 @@ Everything works in zsh, the macOS default. bash gets everything except ghost su
 | `Ctrl+E` explain | ✅ (async, keep typing) | ✅ | use `ait explain <cmd>` |
 | `Ctrl+G` write a command | ✅ | ✅ | use `# request` |
 | Suggestions as you type, next command | ✅ | ❌ | ❌ |
+| Menu on `Tab`, learning your habits | ✅ | ❌ | ❌ |
 | `ait here` | ✅ | ✅ | ✅ |
 | `ait` commands | ✅ | ✅ | ✅ |
 
@@ -159,6 +162,7 @@ Just type. Suggestions come from three places, in this order:
 |---|---|
 | `→`, `End` or `Ctrl+F` | Accept the whole suggestion |
 | `Option+→` | Accept one word (or one folder of a path) |
+| `Tab` | Completes as usual; with `AIT_TAB_ACCEPT=1` it accepts the suggestion instead |
 | anything else | Ignore it and keep typing |
 
 ### Your project and the next command
@@ -171,7 +175,7 @@ When you `cd` into a project, Shelldon reads the folder, says what it is, and pu
 % pnpm install                                  ← grey, press → to accept
 ```
 
-It keeps up as you work: `git add` leads to `git commit`, then `git push`; `mkdir` and `git clone` to `cd`; a new virtual environment to activating it; installing packages to starting the project; a failed command to `why`. It also learns pairs you often run one after the other. Typing `cd shop` already offers ` && pnpm install`, before you're in.
+It keeps up as you work: `git add` leads to `git commit`, then `git push`; `mkdir` and `git clone` to `cd`; a new virtual environment to activating it; installing packages to starting the project; a failed command to `why`. Typing `cd shop` already offers ` && pnpm install`, before you're in.
 
 `ait here` (zsh and bash) describes the folder:
 
@@ -189,6 +193,33 @@ It keeps up as you work: `git add` leads to `git commit`, then `git push`; `mkdi
 
 It knows Node (and frameworks such as Next.js, Vue and Expo), Python (Django, FastAPI, Flask, uv), Rust, Go, Swift, Xcode, Flutter, Ruby, Gradle, Maven, Docker Compose, Makefiles and plain websites. All of this is worked out on your Mac, without AI. `# start this project` uses it too, so the SI picks the right commands.
 
+### The menu (zsh)
+
+Press `Tab` on an empty prompt:
+
+```
+╭─ What next? ─────────────────────────────── 1 of 182 ╮
+│                                                      │
+│  › type to filter                                    │
+│                                                      │
+│  NEXT                                                │
+│  ▌ npm run dev                             Start it  │
+│    git status                          Usually next  │
+│  OFTEN HERE                                          │
+│    npm test                                12× here  │
+│    git log --oneline                        4× here  │
+│                                                      │
+╰─ ↑↓ move · ⏎ choose · esc close ─────────────────────╯
+```
+
+Your choice goes on the prompt; Return runs it. Commands that can lose data are marked ⚠︎. `Ctrl+O` opens the same menu to search for what you've already typed. `ait` alone and `ait use` alone open menus too, in zsh and bash.
+
+### What it learns
+
+Shelldon remembers the commands you run that work: which ones, in which folders, and what follows what. It starts from your existing zsh history. That's how it offers `npm start` in the project where you always run it, and `git push` after your usual `git commit`. `ait me` shows what it knows, and suggests aliases for long commands you type a lot.
+
+Lines with secrets, lines starting with a space and commands that failed are never learned. `ait forget` deletes everything, and `AIT_LEARN=0` turns learning off.
+
 ### Explain
 
 Type a command, **don't press Enter**, press `Ctrl+E`. If the cursor is mid-line, the first press jumps to the end (as `Ctrl+E` normally does) and the second explains.
@@ -203,6 +234,9 @@ Type a command, **don't press Enter**, press `Ctrl+E`. If the cursor is mid-line
 | `ait models` | Find the fastest model that answers on the current provider, and use it from now on |
 | `ait suggest on` / `history` / `off` | SI + history suggestions, history only, or none (zsh) |
 | `ait explain <cmd>` | Explain without the key binding |
+| `ait` | A menu of everything below |
+| `ait me` | What Shelldon has learned about how you use the terminal |
+| `ait forget` | Delete what it learned |
 | `ait here` | What this project is, its state, and what you could do next |
 | `ait why` | Same as `why`, if another `why` command already exists |
 | `ait start` / `stop` / `restart` | Manage the background daemon (it starts automatically) |
@@ -279,6 +313,9 @@ Add any of these above the `source` line in `~/.zshrc` or `~/.bashrc`:
 | `AIT_WHY_SCREEN` | `1` | `0` stops `why` reading the terminal screen |
 | `AIT_SUGGEST` | `1` | `0` turns ghost suggestions off (zsh) |
 | `AIT_AI_SUGGEST` | `1` | `0` keeps suggestions to your history only (zsh) |
+| `AIT_LEARN` | `1` | `0` stops learning from the commands you run (zsh) |
+| `AIT_MENU` | `1` | `0` leaves `Tab` alone on an empty prompt (zsh) |
+| `AIT_TAB_ACCEPT` | `0` | `1` makes `Tab` accept a grey suggestion (zsh) |
 | `AIT_NEXT` | `1` | `0` stops predicting the next command on an empty prompt (zsh) |
 | `AIT_PROJECT_HINT` | `1` | `0` hides the line shown when you enter a project (zsh) |
 | `AIT_SUGGEST_DELAY` | `0.8` | Seconds of pause before asking the SI (zsh) |
@@ -295,7 +332,8 @@ Model variables are in [AI providers and models](#ai-providers-and-models).
 - **What's sent:** only the line you're working on, plus a short context (macOS version, current folder, git branch, and the kind of project, e.g. "Next.js project (pnpm)"). `# requests` also include the project's usual commands, such as `pnpm run dev`. When you type `why`, also the failed command, its exit status and the last 60 lines of its output.
 - **Redacted first:** API keys, tokens, private keys, `PASSWORD=…`/`SECRET=…`-style variables and `user:pass@` URLs become `[REDACTED]`; lines containing them never get suggestions.
 - **File names stay on your Mac:** suggestions from the SI use the names of files and git branches here only when the model runs on this Mac. Cloud providers and other machines never get that list.
-- **Never sent:** your shell history (used locally for suggestions only) and the contents of your files.
+- **Habits stay on your Mac too:** a model running on this Mac sees up to eight commands you use often; cloud providers never do. They're kept in `~/.cache/ai-terminal/habits.json`, readable only by you.
+- **Never sent to a cloud provider:** your shell history and the contents of your files.
 - **Fully local option:** with Ollama, nothing leaves your Mac at all.
 - **Never auto-run when risky:** the local risk check can't be skipped by the SI.
 - **Keys:** stored in the macOS Keychain. Cached answers live in `~/.cache/ai-terminal/`.

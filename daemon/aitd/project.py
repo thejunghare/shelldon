@@ -7,9 +7,10 @@ Commands offered here are fixed ones for each kind of project. Text found in a p
 import json
 import os
 import re
+import textwrap
 from dataclasses import dataclass, field
 
-from . import complete
+from . import complete, ui
 
 _LOCKFILES = (("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"), ("bun.lock", "bun"),
               ("bun.lockb", "bun"), ("package-lock.json", "npm"))
@@ -30,6 +31,11 @@ class Project:
     about: str = ""                                  # one line from the project itself
     scripts: list[str] = field(default_factory=list)
     steps: list[tuple[str, str]] = field(default_factory=list)    # (command, why), likeliest first
+
+    @property
+    def ready(self) -> bool:
+        """Whether nothing is left to set up before it can run."""
+        return not self.steps or not self.steps[0][1].startswith(("Packages", "It has no", "Its virtual", "It needs"))
 
 
 def _read(cwd: str, name: str) -> str:
@@ -198,21 +204,29 @@ def hint(cwd: str, p: Project) -> str:
     return " · ".join(filter(None, (p.kind, git_line(cwd)))) if p.kind else ""
 
 
-def here(cwd: str, venv: str = "") -> str:
+def here(cwd: str, venv: str = "", cols: int = 80) -> str:
     """The `ait here` answer."""
+    cols = max(50, min(cols, 84))
+    room = cols - 8
+    name = ui.cut(_CONTROL.sub("", os.path.basename(cwd.rstrip("/")) or "/"), 40)
     p = read(cwd, venv)
     if not p.kind:
-        return "\n  This folder isn't a project Shelldon knows.\n"
-    lines = ["", f"  {hint(cwd, p)}"]
+        return "\n".join(["", *ui.panel(name, ["This folder isn't a project Shelldon knows."], cols), ""])
+    body = [ui.style("accent", p.kind)]
+    if state := git_line(cwd):
+        body.append(ui.style("dim", ui.cut(state, room)))
     if p.about:
-        lines.append(f"  {p.about}")
+        body += ["", *textwrap.wrap(p.about, room)]
     if p.scripts:
         more = f" and {len(p.scripts) - 8} more" if len(p.scripts) > 8 else ""
-        lines += ["", f"  Scripts: {', '.join(p.scripts[:8])}{more}"]
+        body += ["", ui.style("dim", "SCRIPTS"), *textwrap.wrap("  ".join(p.scripts[:8]) + more, room)]
     steps = p.steps[:4]
-    if ".git" in os.listdir(cwd) and complete.changes(cwd):
+    if complete.changes(cwd):
         steps.append(("git status", "See what you've changed"))
     if steps:
-        width = max(len(c) for c, _ in steps)
-        lines += ["", "  You could:", *(f"  {c.ljust(width)}   {why}" for c, why in steps)]
-    return "\n".join(lines) + "\n"
+        body += ["", ui.style("dim", "YOU COULD")]
+        for command, why in steps:
+            why = ui.cut(why, room // 2)
+            command = ui.cut(command, room - ui.width(why) - 2)
+            body.append(ui.spread(ui.style("bold", command), ui.style("dim", why), room))
+    return "\n".join(["", *ui.panel(name, body, cols, "", "tab on an empty prompt to choose"), ""])

@@ -1,30 +1,26 @@
 """Turns the model's SUMMARY/PART/FIX/WARN/TIP lines into a quiet, native-looking block.
 
 Design: no frames, titles or emoji. Hierarchy comes from weight and dimming in the
-terminal's own palette (like primary/secondary labels); the only colour is the
-warning, so it stands out when it matters.
+terminal's own palette (like primary/secondary labels); colour marks only commands (the
+same accent as the menus) and warnings.
 """
 import os
 import re
 import textwrap
-import unicodedata
+
+from . import ui
 
 _LINE = re.compile(r"^\s*(SUMMARY|PART|FIX|WARN|TIP)\s*:\s*(.*)$", re.IGNORECASE)
-_ANSI = re.compile(r"\033\[[0-9;]*m")
 
 RESET = "\033[0m"
 STYLE = {
     "primary": "\033[1m",      # bold: the one-line summary, command pieces
+    "command": "\033[36m",     # accent: pieces of a command, and fixes to run
     "secondary": "\033[2m",    # dim: meanings, tips
     "warning": "\033[33m",     # the terminal's yellow/orange
 }
 INDENT = "  "
 GAP = "   "                    # between a command piece and its meaning
-
-
-def _width(text: str) -> int:
-    """Display width: ignores colour codes, counts wide characters as two columns."""
-    return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in _ANSI.sub("", text))
 
 
 def _parse(raw: str) -> dict:
@@ -62,7 +58,7 @@ def render(command: str, raw: str, cols: int = 80, model: str = "") -> str:
     out: list[str] = []
 
     def para(text: str, style: str | None = None, lead: str = INDENT, hang: str = INDENT) -> None:
-        avail = width - (_width(lead) - len(INDENT))
+        avail = width - (ui.width(lead) - len(INDENT))
         for i, chunk in enumerate(textwrap.wrap(text, avail, break_on_hyphens=False) or [""]):
             out.append((lead if i == 0 else hang) + (c(style, chunk) if style else chunk))
 
@@ -72,14 +68,14 @@ def render(command: str, raw: str, cols: int = 80, model: str = "") -> str:
     def columns(pairs: list[tuple[str, str]]) -> None:
         """Command pieces on the left, their meanings dimmed on the right."""
         out.append("")
-        name_w = min(max(_width(p) for p, _ in pairs), width // 2)
+        name_w = min(max(ui.width(p) for p, _ in pairs), width // 2)
         hang = INDENT + " " * name_w + GAP
         for piece, meaning in pairs:
-            if _width(piece) > name_w:              # long piece gets its own line
-                para(piece)
+            if ui.width(piece) > name_w:              # long piece gets its own line
+                para(piece, "command")
                 para(meaning, "secondary", lead=hang, hang=hang)
             else:
-                lead = INDENT + piece + " " * (name_w - _width(piece)) + GAP
+                lead = INDENT + c("command", piece) + " " * (name_w - ui.width(piece)) + GAP
                 para(meaning, "secondary", lead=lead, hang=hang)
 
     for pairs in (data["parts"], data["fix"]):

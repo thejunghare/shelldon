@@ -9,7 +9,7 @@ import re
 import time
 
 from . import complete as local
-from . import context, generate, llm, prompts, store
+from . import context, generate, habits, llm, prompts, store
 
 # Bump when the prompt or the checks change, so older suggestions aren't reused.
 VERSION = "v2"
@@ -94,6 +94,12 @@ def _holds_up(typed: str, suffix: str, cwd: str) -> bool:
     return True
 
 
+def habits_here(cwd: str) -> str:
+    """Commands this person uses, for models running on this Mac only."""
+    usual = [c for c, _ in (habits.favourites(cwd) or habits.favourites(least=5))[:8]]
+    return f"\nCommands they often use: {'; '.join(usual)}" if usual else ""
+
+
 async def complete(typed: str, cwd: str) -> str:
     """An instant suggestion from this Mac alone, or ""."""
     if "\n" in typed or not typed.strip():
@@ -119,7 +125,7 @@ async def suggest(typed: str, cwd: str) -> str:
     if _inflight and not _inflight.done():
         _inflight.cancel()                           # user kept typing; drop the old request
     if llm.is_local():                               # file names only go to a model on this Mac
-        where += await asyncio.to_thread(context.surroundings, cwd)
+        where += await asyncio.to_thread(context.surroundings, cwd) + habits_here(cwd)
     _inflight = asyncio.create_task(llm.complete(
         "suggest", prompts.SUGGEST_SYSTEM, prompts.suggest_user(typed, where), max_tokens=100))
     try:

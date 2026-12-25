@@ -212,6 +212,11 @@ if ! alias why >/dev/null 2>&1 && ! type -P why >/dev/null; then
 fi
 
 ait() {
+  if [ $# -eq 0 ] && [ -t 0 ] && [ -t 1 ] && [ -x "$AIT_PYTHON" ]; then      # a menu of what it can do
+    local _ait_choice
+    _ait_choice=$(PYTHONPATH="$AIT_ROOT/daemon" "$AIT_PYTHON" -m aitd.menu actions) || return 0
+    set -- "$_ait_choice"
+  fi
   case $1 in
     why)     _ait_why ;;
     suggest) echo "Ghost suggestions need zsh: bash's line editor can't draw them." ;;

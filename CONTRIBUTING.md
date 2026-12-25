@@ -13,6 +13,9 @@ Thanks for wanting to help! Shelldon is small on purpose, so it's easy to find y
 | `daemon/aitd/` | The Python daemon: talks to the model providers |
 | `daemon/aitd/complete.py` | Instant suggestions without a model: branches, files, scripts, subcommands |
 | `daemon/aitd/project.py` | Reads a folder: kind of project, setup, next steps (`ait here`) |
+| `daemon/aitd/habits.py`, `me.py` | What's learned from the commands you run, and the `ait me` page |
+| `daemon/aitd/menu.py` | The menu: runs in the terminal, so keep its imports light |
+| `daemon/aitd/ui.py` | Colours and frames shared by the menu and panels |
 | `daemon/aitd/predict.py` | Guesses the next command for an empty prompt |
 | `daemon/aitd/suggest.py` | SI suggestions, and the checks an answer must pass before it's shown |
 | `daemon/aitd/prompts.py` | Every prompt sent to the model |
@@ -35,6 +38,6 @@ After changing the daemon run `ait restart`; after changing the plugin open a ne
 ## Guidelines
 
 - **Never auto-run something risky.** Anything that can lose data must ask first.
-- **Keep it native.** Output should look like it belongs in Terminal.app: plain, quiet, no decoration.
+- **Keep it native.** Output should look like it belongs in Terminal.app: use its own colours through `ui.py`, a frame only for menus and pages you ask for, and nothing extra around answers.
 - **Don't send more than needed** to the model provider, and keep redaction in front of it.
 - Keep pull requests focused, and describe how you tested them.

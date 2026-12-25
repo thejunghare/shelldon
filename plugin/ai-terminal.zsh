@@ -4,6 +4,7 @@
 #            here (branches, files, scripts) instantly, from the SI after a short pause.
 #            → or End accepts it, Option+→ accepts one word. On an empty prompt it's
 #            the likely next command, from the project you're in and what you just ran.
+#   Tab      on an empty prompt: a menu of commands you might want. Ctrl+O searches it.
 #   Ctrl+E   on a typed command: explain it (first press still jumps to end of line).
 #            You can keep typing while it works; the answer prints above the prompt.
 #   # ...    type a request in plain English after #, press Return: the SI writes the
@@ -21,6 +22,9 @@
 #   AIT_SUGGEST_STYLE   highlight for the ghost text          (default: fg=8)
 #   AIT_NEXT            1 = predict the next command on an empty prompt (default: 1)
 #   AIT_PROJECT_HINT    1 = one line about a project when you cd into it (default: 1)
+#   AIT_LEARN           1 = learn from the commands you run, on this Mac only (default: 1)
+#   AIT_MENU            1 = Tab on an empty prompt opens the menu (default: 1)
+#   AIT_TAB_ACCEPT      1 = Tab accepts a ghost suggestion    (default: 0)
 #   AIT_WHY_SCREEN      1 = `why` reads the end of the terminal screen  (default: 1)
 #   AIT_CONFIRM         risky = run safe SI commands at once, ask y/n for risky ones;
 #                       all = always ask                      (default: risky)
@@ -257,7 +261,7 @@ bindkey '^G' ait-generate
 
 typeset -g _ait_ghost= _ait_seen= _ait_suggest_for=
 typeset -g _ait_timer_fd=0 _ait_suggest_fd=0 _ait_local_fd=0 _ait_next_fd=0
-typeset -g _ait_ran= _ait_ran_status=0 _ait_in=$PWD    # last command (any), folder of the last prompt
+typeset -g _ait_before= _ait_ran= _ait_ran_status=0 _ait_in=$PWD    # last command (any), folder of the last prompt
 typeset -gA _ait_introduced=()                # folders whose hint was shown, this session
 typeset -gA _ait_failed=()                    # command line -> exit status, this session
 
@@ -399,6 +403,34 @@ _ait_suggest_ready() {
   zle -R
 }
 
+# --- the menu: Tab on an empty prompt, or Ctrl+O to search with what's typed --
+
+_ait_menu() {
+  _ait_cancel_suggest
+  _ait_hide_ghost
+  zle -R
+  local choice sep=$'\x1f'
+  choice=$(AIT_SOCK=$AIT_SOCK PYTHONPATH=$AIT_ROOT/daemon $AIT_PYTHON -m aitd.menu next \
+           "$_ait_ran_status$sep${_ait_ran:-$_ait_before}$sep$VIRTUAL_ENV" "$BUFFER" 2>/dev/null </dev/tty)
+  if [[ -n $choice ]]; then
+    BUFFER=$choice                                 # on the prompt to check; Return runs it
+    CURSOR=${#BUFFER}
+    _ait_seen=$BUFFER
+  fi
+  zle reset-prompt
+}
+
+# Tab: the menu on an empty prompt, the ghost with AIT_TAB_ACCEPT=1, otherwise completion.
+_ait_tab() {
+  if [[ -z $BUFFER ]] && (( ${AIT_MENU:-1} )) && [[ -x $AIT_PYTHON ]]; then
+    _ait_menu
+  elif (( ${AIT_TAB_ACCEPT:-0} )) && [[ -n $_ait_ghost && $CURSOR -eq ${#BUFFER} ]]; then
+    _ait_accept_or .forward-char
+  else
+    zle ${_ait_tab_was:-expand-or-complete}
+  fi
+}
+
 # → / End / Ctrl+F accept the ghost when the cursor is at the end; otherwise act normally.
 _ait_accept_or() {
   if [[ -n $_ait_ghost && $CURSOR -eq ${#BUFFER} ]]; then
@@ -441,39 +473,18 @@ _ait_line_init() {
 
 # --- the next command, on an empty prompt ------------------------------------
 # The daemon reads the folder you're in and guesses from that, the last command and what
-# you usually run after it. It all stays on this Mac.
-
-# Commands that followed $1 at least twice in your history, most often first, in reply.
-_ait_habits() {
-  setopt localoptions extendedglob
-  local k next n=0
-  local -A count
-  local -a keys
-  reply=()
-  [[ -n $1 && $1 != *$'\n'* ]] || return
-  keys=(${(k)history[(R)${(b)1}]})
-  for k in ${(On)keys}; do
-    (( ++n > 50 )) && break
-    next=${history[$((k + 1))]}
-    [[ -n $next && $next != "$1" && $next != *$'\n'* && $next != [[:space:]]#\#* ]] || continue
-    count[$next]=$(( ${count[$next]:-0} + 1 ))
-  done
-  for next n in "${(@kv)count}"; do
-    (( n > 1 )) && reply+=("$n"$'\t'"$next")
-  done
-  reply=("${(@)${(@On)reply}#*$'\t'}")
-}
+# you usually run there and after it, which it learns as you go. It all stays on this Mac.
 
 _ait_ask_next() {
   (( AIT_SUGGEST && AIT_AI_SUGGEST )) || return
-  local entered=0
-  local -a reply
+  local entered=0 ran_in=$_ait_in learn= sep=$'\x1f'
   if [[ $PWD != "$_ait_in" ]]; then
     _ait_in=$PWD entered=1
   fi
-  (( ${AIT_NEXT:-1} || (entered && ${AIT_PROJECT_HINT:-1}) )) || return
-  _ait_habits "$_ait_ran"
-  _ait_send next "$_ait_ran_status"$'\x1f'"$_ait_ran"$'\x1f'"$VIRTUAL_ENV"$'\x1f'"$entered"$'\x1f'"${(pj:\x1f:)reply[1,5]}" || return
+  (( ${AIT_LEARN:-1} )) && learn=${HISTFILE:-$HOME/.zsh_history}
+  [[ -n $learn ]] || (( ${AIT_NEXT:-1} || (entered && ${AIT_PROJECT_HINT:-1}) )) || return
+  _ait_send next "$_ait_ran_status$sep$_ait_ran$sep$VIRTUAL_ENV$sep$entered$sep$learn$sep$ran_in$sep$_ait_before" || return
+  [[ $_ait_ran == (|clear|ls|ll|la|pwd|ls -*|why|ait|ait *) ]] || _ait_before=$_ait_ran
   _ait_next_fd=$REPLY
   zle -F -w $_ait_next_fd _ait_next_ready
 }
@@ -500,6 +511,8 @@ zle -N _ait_suggest_ready
 zle -N _ait_local_ready
 zle -N _ait_next_ready
 zle -N _ait_accept_word
+zle -N _ait_menu
+zle -N _ait_tab
 zle -N _ait_accept_forward_char
 zle -N _ait_accept_end_of_line
 zle -N accept-line _ait_accept_line
@@ -510,7 +523,14 @@ autoload -Uz add-zle-hook-widget
 add-zle-hook-widget line-pre-redraw _ait_on_redraw
 add-zle-hook-widget line-init _ait_line_init
 
+# Whatever Tab did before (e.g. fzf's completion) keeps working on a line with text.
+if [[ ${${(z)$(bindkey '^I')}[2]} != _ait_tab ]]; then
+  typeset -g _ait_tab_was=${${(z)$(bindkey '^I')}[2]}
+  [[ $_ait_tab_was == undefined-key ]] && _ait_tab_was=
+fi
 for _ait_km in emacs viins; do
+  bindkey -M $_ait_km '^I' _ait_tab
+  bindkey -M $_ait_km '^O' _ait_menu
   bindkey -M $_ait_km '^[[C' _ait_accept_forward_char   # →
   bindkey -M $_ait_km '^[OC' _ait_accept_forward_char   # → (application mode)
   bindkey -M $_ait_km '^F'   _ait_accept_forward_char
@@ -604,6 +624,11 @@ precmd_functions=(_ait_precmd ${precmd_functions:#_ait_precmd})   # first, to se
 # --- ait command -------------------------------------------------------------
 
 ait() {
+  if (( ! $# )) && [[ -t 0 && -t 1 && -x $AIT_PYTHON ]]; then      # a menu of what it can do
+    local choice
+    choice=$(PYTHONPATH=$AIT_ROOT/daemon $AIT_PYTHON -m aitd.menu actions) || return 0
+    set -- $choice
+  fi
   case $1 in
     start)   [[ -S $AIT_SOCK ]] && zsocket $AIT_SOCK 2>/dev/null && { exec {REPLY}<&-; print "already running"; return }
              _ait_daemon_start && print "started" ;;
@@ -620,9 +645,10 @@ ait() {
         *)   print "usage: ait suggest on|history|off" ;;
       esac ;;
     models)  _ait_request models "" ;;
-    here)    _ait_request here "$VIRTUAL_ENV" ;;
+    here)    _ait_request "here:${COLUMNS:-80}" "$VIRTUAL_ENV" ;;
+    me)      _ait_request "me:${COLUMNS:-80}" "" ;;
     log)     tail -n 50 ~/Library/Logs/ai-terminal.log ;;
-    key|use|doctor|update) $AIT_ROOT/bin/ait "$@" ;;   # shared with bash: lives in bin/ait
-    *)       print "usage: ait start|stop|restart|status|key|use <provider>|models|suggest on|history|off|explain <command>|here|why|log|doctor|update" ;;
+    key|use|doctor|update|forget) $AIT_ROOT/bin/ait "$@" ;;   # shared with bash: lives in bin/ait
+    *)       print "usage: ait start|stop|restart|status|key|use <provider>|models|suggest on|history|off|explain <command>|here|me|forget|why|log|doctor|update" ;;
   esac
 }

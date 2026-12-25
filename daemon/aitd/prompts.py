@@ -43,26 +43,25 @@ def suggest_user(typed: str, context: str) -> str:
     return f"Context:\n{context}\n\nComplete this line:\n{typed}"
 
 
-GENERATE_SYSTEM = """You turn a plain-English request into ONE zsh command line for macOS.
+# Kept short, with no commands named in the rules: small local models copy any command
+# they see here into answers that don't need it (tests/bench.py measures this).
+GENERATE_SYSTEM = """You turn a plain-English request into one zsh command line for macOS.
 
-Answer with exactly these two lines and nothing else (no markdown, no code fences):
+Answer with exactly these two lines and nothing else:
 COMMAND: <the command line>
-RISK: <none, or one short sentence saying what could be lost or changed for good>
+RISK: <none, or one short sentence saying what is deleted, overwritten or changed for good>
 
 Rules:
-- macOS/BSD tools (BSD sed/find/stat, `open`, `pbcopy`, Homebrew `brew`), not GNU or Linux-only tools.
-- "here" / "this folder" means the current directory; use relative paths.
-- Fit the project in the context: use its package manager and its usual commands.
-- If several steps are needed, join them with && on one line.
-- Choose simple, readable names when the user doesn't give one (e.g. new-folder).
-- Prefer safe forms: `mkdir -p`, `cp -i`/`mv -i` when overwriting is possible, never `rm -rf /` or similar.
-- RISK is not none when the command deletes, overwrites, needs sudo, changes permissions
-  recursively, kills processes, or downloads and runs code.
-- If the request is unclear or not a shell task, use COMMAND: # <short question back to the user>"""
+- Use the simplest command that does exactly what was asked. Add no extra steps.
+- If the request asks to see or count something, print it.
+- Use the tools that come with macOS, with their BSD options.
+- The command runs in the current folder: use relative paths, and the file names given.
+- In a project, use its own package manager and usual commands.
+- If the request is unclear or not a shell task, answer COMMAND: # <short question back>"""
 
 
 def generate_user(request: str, context: str) -> str:
-    return f"Context:\n{context}\n\nRequest:\n{request}"
+    return f"Context:\n{context}\n\nRequest: {request}"
 
 
 WHY_SYSTEM = """You explain why a shell command just failed, to a developer in their macOS terminal.

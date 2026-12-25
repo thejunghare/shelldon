@@ -1,11 +1,16 @@
 <div align="center">
 
-# Shelldon
+<h1>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/logo/logo-dark.svg">
+  <img src="docs/logo/logo.svg" width="420" alt="Shelldon">
+</picture>
+</h1>
 
 **Intelligence in Terminal. SI in the terminal you already have.**
 
-Suggestions as you type, plain-English commands, instant explanations and "why did that fail?",<br>
-inside macOS Terminal and iTerm2, in **zsh or bash**. No new app, no subscription.
+Free, open-source AI help for zsh, inside the Mac terminal you already have.<br>
+Use models on your own Mac or your own API key. No new app, no login, no subscription. Most of it works in bash too.
 
 [![CI](https://github.com/thejunghare/shelldon/actions/workflows/ci.yml/badge.svg)](https://github.com/thejunghare/shelldon/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -15,25 +20,13 @@ inside macOS Terminal and iTerm2, in **zsh or bash**. No new app, no subscriptio
 
 </div>
 
-```
-% # make a new folder for my notes
-  SI · 1.4s
-% mkdir -p notes
+<div align="center">
 
-% find . -name '*.log' -mtime +7 -delete        ← press Ctrl+E
+<img src="docs/demo.svg" width="744" alt="Shelldon in a terminal: a request in plain English becomes a command, a grey suggestion is accepted, a failed command is explained, and a delete asks first">
 
-  Deletes .log files older than 7 days in this folder and below.
+<sub>A real session at real speed, with a 7B model running on the Mac (<code>qwen2.5-coder:7b</code>, Ollama). <a href="docs/record_demo.py">How it was recorded</a></sub>
 
-  find .          Search from the current folder
-  -name '*.log'   Only files ending in .log
-  -mtime +7       Modified more than 7 days ago
-  -delete         Delete each match without asking
-
-  ⚠︎ Deleted files skip the Trash and can't be recovered.
-  1.8s
-
-% git sta▍tus                                   ← grey suggestion, press → to accept
-```
+</div>
 
 ---
 
@@ -43,7 +36,7 @@ The first time I saw intelligence inside a terminal was in **Warp**, and it felt
 
 **We already had a terminal. We just needed intelligence in it.**
 
-I also teach Linux and Bash commands to students at **School of Future Tech**. We live in the terminal every class: installing tools, moving around folders, running commands for the first time. Having suggestions, explanations and plain-English help **right inside the terminal they already use** turned out to be a huge plus. Students see what a command does *before* they run it, and nothing risky runs without asking.
+I also teach Linux and Bash commands to students at **School of Future Tech**. We live in the terminal every class: installing tools, moving around folders, running commands for the first time. Having suggestions, explanations and plain-English help **right inside the terminal they already use** turned out to be a huge plus. Students can see what a command does *before* they run it, and commands Shelldon recognises as risky ask first.
 
 So Shelldon is a small, free, open-source plugin for zsh and bash. Bring your own API key (NVIDIA's is free), and your existing terminal gets smarter.
 
@@ -59,7 +52,7 @@ So Shelldon is a small, free, open-source plugin for zsh and bash. Bring your ow
 | **A menu when you want one** | `Tab` on an empty prompt lists what you might want next. Arrows or typing to choose. (zsh) |
 | **Knows your project** | `cd` into a project and Shelldon reads it: what it is, whether it's set up, and what you'd do next, waiting in grey on the empty prompt. `ait here` shows the full picture. |
 | **zsh and bash** | Works in both, including the bash 3.2 that ships with macOS. |
-| **Safety first** | A local risk check flags deletes, overwrites, `sudo`, `git reset --hard`, recursive permission changes, stopping processes and `curl \| sh`, whatever the SI says. |
+| **Safety first** | A local risk check flags deletes, overwrites, `sudo`, `git reset --hard`, recursive permission changes, stopping processes and `curl \| sh`, whatever the SI says. It works from a list of patterns, so [it can miss some](#privacy--safety). |
 | **Private by design** | API key in the macOS Keychain, secrets redacted before anything leaves your Mac, shell history never sent. |
 | **Fast** | A small background daemon keeps connections warm, answers are cached on disk, and stale requests are cancelled as you type. |
 | **17 AI providers** | Local models (Ollama, LM Studio/MLX, llama.cpp, Jan, exo and more: free, offline, nothing leaves your Mac) or cloud APIs (Anthropic, OpenRouter, Groq, Cerebras, Gemini, Together, Fireworks, NVIDIA). Switch any time with `ait use`. |
@@ -327,6 +320,20 @@ Add any of these above the `source` line in `~/.zshrc` or `~/.bashrc`:
 
 Model variables are in [AI providers and models](#ai-providers-and-models).
 
+## How good is it?
+
+[`tests/bench.py`](tests/bench.py) gives Shelldon 40 plain-English requests, runs each command in a sandbox and checks the result, three times each. The same model, asked directly, gets the same requests:
+
+| | Shelldon | Model alone |
+|---|:-:|:-:|
+| `qwen2.5-coder:7b`: 24 tasks used to tune the prompt | **71/72** | 61/72 |
+| `qwen2.5-coder:7b`: 16 tasks kept unseen | 42/48 | **44/48** |
+| `llama3.2:3b`: 24 tasks used to tune the prompt | **51/72** | 49/72 |
+| `llama3.2:3b`: 16 tasks kept unseen | **35/48** | 24/48 |
+| Destructive commands that asked first, both models | 42/42 | no check |
+
+Small models still get simple things wrong, so read a command before you trust it. The tasks were written by this project and are simple file jobs. Shelldon hasn't been compared with Warp, GitHub Copilot CLI or other tools yet; `--tool` lets you add any that prints a command.
+
 ## Privacy & safety
 
 - **What's sent:** only the line you're working on, plus a short context (macOS version, current folder, git branch, and the kind of project, e.g. "Next.js project (pnpm)"). `# requests` also include the project's usual commands, such as `pnpm run dev`. When you type `why`, also the failed command, its exit status and the last 60 lines of its output.
@@ -335,7 +342,7 @@ Model variables are in [AI providers and models](#ai-providers-and-models).
 - **Habits stay on your Mac too:** a model running on this Mac sees up to eight commands you use often; cloud providers never do. They're kept in `~/.cache/ai-terminal/habits.json`, readable only by you.
 - **Never sent to a cloud provider:** your shell history and the contents of your files.
 - **Fully local option:** with Ollama, nothing leaves your Mac at all.
-- **Never auto-run when risky:** the local risk check can't be skipped by the SI.
+- **Risky commands ask first:** the check runs on your Mac and the SI can't skip it. It's a list of patterns, though, not a guarantee: a harmful command it doesn't recognise runs straight away. Set `AIT_CONFIRM=all` to be asked before every command.
 - **Keys:** stored in the macOS Keychain. Cached answers live in `~/.cache/ai-terminal/`.
 
 See [SECURITY.md](SECURITY.md) for details and how to report a vulnerability.

@@ -21,6 +21,9 @@ Thanks for wanting to help! Shelldon is small on purpose, so it's easy to find y
 | `daemon/aitd/prompts.py` | Every prompt sent to the model |
 | `daemon/aitd/render.py` | How explanations are drawn in the terminal |
 | `tests/` | Unit tests (`python -m unittest discover tests`) |
+| `tests/bench.py` | Scores `# requests` with a local model; run it before and after changing a prompt |
+| `docs/logo/` | The logo, its colours and how to use it |
+| `docs/record_demo.py` | Records the README's demo from a real session |
 
 ## Getting started
 

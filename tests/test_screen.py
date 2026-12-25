@@ -9,6 +9,7 @@ import shutil
 import signal
 import socket
 import struct
+import sys
 import tempfile
 import termios
 import threading
@@ -63,6 +64,12 @@ class ScreenTest(unittest.TestCase):
             reply = b""
             if kind == b"next":
                 reply = b"\x1f" + (b"PROJECT LINE" if payload.split(b"\x1f")[3] == b"1" else b"")
+            elif kind == b"ping":
+                reply = b"pong build=99999999999"
+            elif kind == b"menu":
+                reply = "npm start\x1f9×\x1fOften\x1f\ngit status\x1f3×\x1fOften\x1f".encode()
+            elif kind == b"complete":
+                reply = b"tatus" if payload == b"git s" else b""
             elif kind.startswith(b"explain"):
                 time.sleep(0.2)                      # long enough for "Explaining…" to show
                 reply = b"  EXPLANATION"
@@ -75,17 +82,20 @@ class ScreenTest(unittest.TestCase):
                 pass                                 # the shell stopped waiting
             conn.close()
 
-    def _session(self, prompt: str) -> str:
+    STEPS = ((b"cd shop\r", b"PROJECT LINE"), (b"ls -l", b"l"),
+             (b"\x05", rb"\d\.\ds"), (b"\x15# say hello\r", rb"\nhello"))
+
+    def _session(self, prompt: str, steps: tuple = STEPS, settings: str = "") -> str:
         with tempfile.TemporaryDirectory(dir="/tmp") as d:      # short: socket paths are limited
             os.mkdir(os.path.join(d, "shop"))
             with open(os.path.join(d, ".zshrc"), "w") as f:
-                f.write(f"PS1={prompt}\nunsetopt beep\nsource '{PLUGIN}'\n")
+                f.write(f"PS1={prompt}\nunsetopt beep\n{settings}\nsource '{PLUGIN}'\n")
             server = socket.socket(socket.AF_UNIX)
             server.bind(os.path.join(d, "s"))
             server.listen(20)
             threading.Thread(target=self._serve, args=(server,), daemon=True).start()
             env = {"HOME": d, "TERM": "xterm-256color", "LANG": "en_US.UTF-8", "PATH": os.environ["PATH"],
-                   "AIT_SOCK": os.path.join(d, "s"), "AIT_PYTHON": "/nonexistent"}
+                   "AIT_SOCK": os.path.join(d, "s"), "AIT_PYTHON": sys.executable}
             pid, fd = pty.fork()
             if pid == 0:
                 os.chdir(d)
@@ -105,8 +115,7 @@ class ScreenTest(unittest.TestCase):
                         out += os.read(fd, 9999)
             try:
                 until(rb"\x1b\[\?2004h", 0)
-                for keys, seen in ((b"cd shop\r", b"PROJECT LINE"), (b"ls -l", b"l"),
-                                   (b"\x05", rb"\d\.\ds"), (b"\x15# say hello\r", rb"\nhello")):
+                for keys, seen in steps:
                     start = len(out)
                     os.write(fd, keys)
                     until(seen, start)
@@ -126,6 +135,22 @@ class ScreenTest(unittest.TestCase):
                     self.assertRegex(screen, rf"(?m)^{line}$", screen)
                 self.assertNotIn("Thinking", screen)
                 self.assertNotIn("Explaining", screen)
+
+    def test_menu_opens_filters_and_leaves_a_clean_screen(self):
+        steps = ((b"echo before\r", rb"before\r\n[\s\S]*2004h"), (b"\t", b"esc close"))
+        screen = self._session("'%% '", steps)
+        for text in ("What next\\?", "▌ npm start +9×", "  git status +3×"):
+            self.assertRegex(screen, text, screen)
+        for keys, line in ((b"\x1b[B\r", "% git status"), (b"sta 3\r", "% git status"), (b"\x1b", "%")):
+            with self.subTest(keys=keys):
+                screen = self._session("'%% '", (*steps, (keys, rb"25h")))
+                self.assertEqual(screen.splitlines(), ["% echo before", "before", line], screen)
+
+    def test_tab_completes_or_accepts_the_ghost(self):
+        steps = ((b"git s", b"tatus"), (b"\t", b"tatus"), (b"\x01\x0becho [\x19]", b"]"))
+        self.assertIn("echo [git status]", self._session("'%% '", steps, "AIT_TAB_ACCEPT=1"))
+        steps = ((b"cd sh", b"h"), (b"\t", b"op"), (b"\x01\x0becho [\x19]", b"]"))
+        self.assertIn("echo [cd shop", self._session("'%% '", steps))
 
 
 if __name__ == "__main__":

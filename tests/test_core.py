@@ -9,8 +9,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "daemon"))
 
 logging.getLogger("aitd").addHandler(logging.NullHandler())  # keep test output clean
 
-from aitd import (client, complete, context, generate, llm, predict, project, render, store,  # noqa: E402
-                  suggest, why)
+from aitd import (client, complete, context, generate, habits, llm, me, menu, predict,  # noqa: E402
+                  project, render, store, suggest, ui, why)
 
 
 class RedactTest(unittest.TestCase):
@@ -222,9 +222,13 @@ class ProjectTest(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.dir = os.path.realpath(self.tmp.name)
+        self.dir = os.path.join(os.path.realpath(self.tmp.name), "work")
+        os.mkdir(self.dir)
+        store.CACHE_DIR = os.path.join(self.tmp.name, "cache")     # never your real habits
+        habits._data = None
 
     def tearDown(self):
+        habits._data = None
         self.tmp.cleanup()
 
     def add(self, **files):
@@ -285,7 +289,8 @@ class ProjectTest(unittest.TestCase):
 
     def test_text_from_a_project_cannot_draw_on_the_terminal(self):
         self.add(package_DOT_json='{"description": "hi\\u001b]0;pwned\\u0007"}')
-        self.assertNotIn("\x1b", project.here(self.dir))
+        self.assertNotIn("\x1b]", project.here(self.dir))
+        self.assertNotIn("\x07", project.here(self.dir))
 
     def test_every_step_offered_is_safe(self):
         self.add(package_DOT_json='{"dependencies": {"a": "1"}, "scripts": {"dev": "d"}}',
@@ -320,9 +325,36 @@ class ProjectTest(unittest.TestCase):
         self.assertEqual(predict.predict(self.dir, "npm install", "0"), "npm run dev")
 
     def test_habits_are_offered_unless_risky_or_secret(self):
-        ask = lambda *h: predict.predict(self.dir, "npm test", "0", habits=h)
-        self.assertEqual(ask("git status"), "git status")
-        self.assertEqual(ask("rm -r dist", "export API_KEY=abc123", "cd gone", "ls"), "ls")
+        for command, times in (("rm -r dist", 9), ("cd gone", 8), ("clear", 7), ("git status", 2)):
+            for _ in range(times):
+                habits.learn(command, "0", self.dir, "npm test")
+        self.assertEqual(predict.predict(self.dir, "npm test", "0"), "git status")
+        self.assertEqual(predict.predict(self.dir, "npm start", "0"), "")
+
+    def test_reply_learns_only_when_told_where_history_is(self):
+        fields = lambda history: predict.FIELD_SEP.join(["0", "npm test", "", "", history, self.dir, ""])
+        predict.reply(fields(""), self.dir)
+        self.assertEqual(habits.summary()["total"], 0)
+        predict.reply(fields("/no/history"), self.dir)
+        self.assertEqual(habits.favourites(self.dir, least=1), [("npm test", 1)])
+
+    def test_what_you_do_in_a_folder_wins_once_it_is_set_up(self):
+        self.add(package_DOT_json='{"dependencies": {"a": "1"}, "scripts": {"dev": "d", "start": "s"}}')
+        for _ in range(3):
+            habits.learn("npm start", "0", self.dir, "")
+        self.assertEqual(predict.predict(self.dir, "cd x", "0", entered=True), "npm install")
+        os.mkdir(os.path.join(self.dir, "node_modules"))
+        self.assertEqual(predict.predict(self.dir, "cd x", "0", entered=True), "npm start")
+
+    def test_menu_groups_and_marks_commands(self):
+        self.add(Makefile="")
+        for command, times in (("git status", 3), ("rm old.txt", 2), ("cd gone", 5)):
+            for _ in range(times):
+                habits.learn(command, "0", self.dir, "")
+        items = {i.value: i for i in menu._items(predict.menu(predict.FIELD_SEP * 2, self.dir))}
+        self.assertEqual(items["make"].section, "Next")
+        self.assertEqual((items["rm old.txt"].mark, items["git status"].mark), ("⚠︎", ""))
+        self.assertNotIn("cd gone", items)
 
     def test_reads_ahead_while_typing_cd(self):
         self.add(shop__package_DOT_json='{"dependencies": {"a": "1"}, "scripts": {"dev": "d"}}')
@@ -342,6 +374,123 @@ class ProjectTest(unittest.TestCase):
         self.git("commit", "-m", "x")
         self.git("branch", "x;$(id)")
         self.assertEqual(complete.complete("git switch ", self.dir), "")
+
+
+class HabitsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        store.CACHE_DIR = os.path.join(self.tmp.name, "cache")
+        habits._data = None
+        self.history = os.path.join(self.tmp.name, "history")
+
+    def tearDown(self):
+        habits._data = None
+        self.tmp.cleanup()
+
+    def test_does_not_learn_secrets_failures_or_hidden_lines(self):
+        for command, status in (("export API_KEY=abc123", "0"), ("git psuh", "1"), (" git status", "0"),
+                                ("# make a folder", "0"), ("ait me", "0"), ("why", "0"), ("", "0")):
+            habits.learn(command, status, "/x", "")
+        self.assertEqual(habits.summary()["total"], 0)
+
+    def test_file_is_private_and_survives_a_restart(self):
+        habits.learn("git status", "0", "/x", "")
+        self.assertEqual(os.stat(habits._path()).st_mode & 0o777, 0o600)
+        habits._data = None
+        self.assertEqual(habits.recent(), [("git status", 1)])
+
+    def test_imports_history_once_without_typos_or_secrets(self):
+        with open(self.history, "w") as f:
+            f.write("git add .\nclear\ngit push\n" * 2 + "git psuh\nnosuchcmd99 x\nexport TOKEN=abc123\n"
+                    ": 1700000000:0;git log\necho a \\\nrm b\n")
+        habits.import_history(self.history)
+        habits.import_history(self.history)
+        self.assertEqual(dict(habits.recent()), {"git add .": 2, "git push": 2, "git log": 1})
+        self.assertEqual(habits.after("git add ."), [("git push", 2)])      # looks through clear
+
+    def test_forget_means_forget(self):
+        with open(self.history, "w") as f:
+            f.write("git status\n" * 9)
+        habits.import_history(self.history)
+        habits.forget()
+        habits.import_history(self.history)
+        self.assertEqual(habits.recent(), [])
+
+    def test_damaged_file_starts_afresh(self):
+        os.makedirs(store.CACHE_DIR)
+        for text in ("{oops", "[]", "{}"):
+            with open(habits._path(), "w") as f:
+                f.write(text)
+            habits._data = None
+            self.assertEqual(habits.recent(), [])
+
+    def test_stays_a_reasonable_size(self):
+        habits._load()["commands"] = {f"echo {i}": [1, i] for i in range(habits.MAX_COMMANDS)}
+        habits.learn("git status", "0", "/x", "")
+        self.assertLess(len(habits.recent(9999)), habits.MAX_COMMANDS)
+        self.assertIn("git status", dict(habits.recent(1)))
+
+    def test_only_local_models_see_habits(self):
+        for _ in range(5):
+            habits.learn("terraform plan", "0", "/", "")
+        self.assertIn("terraform plan", suggest.habits_here("/"))
+        self.assertNotIn("terraform", context.describe("/"))
+
+    def test_page(self):
+        self.assertIn("Nothing learned yet", me.page())
+        for _ in range(12):
+            habits.learn("qqtool zzstart", "0", "/x", "")
+        self.assertIn("alias qz='qqtool zzstart'", me.page())
+
+
+class MenuTest(unittest.TestCase):
+    def setUp(self):
+        self.menu = menu.Menu("What next?", [menu.Item("npm start", "9×", "Often"),
+                                             menu.Item("git status", "3×", "Often"),
+                                             menu.Item("rm -r start", "", "Recent", "⚠︎")]
+                              + [menu.Item(f"echo {i}") for i in range(20)])
+
+    def press(self, *keys):
+        return [self.menu.key(k) for k in keys][-1]
+
+    def test_moving_and_choosing(self):
+        self.assertEqual(self.press("\x1b[B", "\r"), "take")
+        self.assertEqual(self.menu.shown[self.menu.at].value, "git status")
+        self.press("\x1b[A", "\x1b[A")
+        self.assertEqual(self.menu.at, len(self.menu.shown) - 1)        # wraps around
+        self.assertEqual(self.press("\x1b"), "close")
+
+    def test_filtering(self):
+        self.press(*"start")
+        self.assertEqual([i.value for i in self.menu.shown], ["npm start", "rm -r start"])
+        self.press(*"zzz")
+        self.assertIn("Nothing matches", "\n".join(self.menu.draw(80)))
+        self.assertIsNone(self.press("\r"))                            # nothing to take
+        self.press("\x15")
+        self.assertEqual(len(self.menu.shown), 23)
+        self.assertEqual(self.press("\x7f"), "close")
+
+    def test_frame_is_straight_at_any_width(self):
+        self.menu.items.append(menu.Item("echo 日本語 " + "x" * 200, "a very long note " * 9))
+        for query in ("", "echo", "日本"):
+            self.menu.query = query
+            self.menu.filter()
+            for cols in (20, 40, 61, 84, 200):
+                for at in range(len(self.menu.shown)):
+                    self.menu.at = at
+                    widths = {ui.width(line) for line in self.menu.draw(cols)}
+                    self.assertEqual(len(widths), 1, (query, cols, at))
+                    self.assertLessEqual(max(widths), max(cols, 40))
+
+    def test_no_color(self):
+        os.environ["NO_COLOR"] = "1"
+        self.assertNotIn("\x1b", "".join(self.menu.draw(80)))
+
+    def test_keys_split_correctly(self):
+        r, w = os.pipe()
+        os.write(w, "a\x1b[B\x1bOAé\r".encode())
+        self.assertEqual(menu._keys(r), ["a", "\x1b[B", "\x1bOA", "é", "\r"])
+        os.close(r), os.close(w)
 
 
 class RenderTest(unittest.TestCase):

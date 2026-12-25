@@ -21,6 +21,10 @@ call() {   # call <type> [start] — payload on stdin
   AIT_SOCK=$AIT_SOCK PYTHONPATH="$AIT_ROOT/daemon" "$AIT_PYTHON" -m aitd.client "$1" ${2:+--start}
 }
 
+menu() {   # menu <kind> — prints the choice; fails when closed without one
+  AIT_SOCK=$AIT_SOCK PYTHONPATH="$AIT_ROOT/daemon" "$AIT_PYTHON" -m aitd.menu "$@"
+}
+
 stop_daemon() {
   # Stop only the daemon behind this socket, never other Shelldon daemons.
   local pid=
@@ -113,6 +117,11 @@ update() {
   call ping start </dev/null >/dev/null && echo "Updated and restarted. Open a new tab to load the new plugin."
 }
 
+if [ $# -eq 0 ] && [ -t 0 ] && [ -t 1 ] && [ -x "$AIT_PYTHON" ]; then
+  choice=$(menu actions) || exit 0
+  set -- "$choice"
+fi
+
 case ${1:-} in
   start)   call ping start </dev/null >/dev/null && echo "started" ;;
   stop)    stop_daemon; echo "stopped" ;;
@@ -120,9 +129,18 @@ case ${1:-} in
   status)  call ping start </dev/null; echo ;;
   models)  call models start </dev/null; echo ;;
   explain) shift; printf '%s' "$*" | call "explain:$(cols)" start; echo ;;
-  here)    printf '%s' "${VIRTUAL_ENV:-}" | call here start; echo ;;
+  here)    printf '%s' "${VIRTUAL_ENV:-}" | call "here:$(cols)" start; echo ;;
+  me)      call "me:$(cols)" start </dev/null; echo ;;
+  forget)
+    printf 'Delete everything Shelldon learned about how you use the terminal? y/n '
+    read -r -n 1 key; echo
+    case $key in [yY]) call forget start </dev/null; echo ;; *) echo "Kept." ;; esac ;;
   log)     tail -n 50 "$LOG" ;;
   use)
+    if [ -z "${2:-}" ] && [ -t 0 ] && [ -t 1 ]; then
+      choice=$(menu providers) || exit 0
+      set -- use "$choice"
+    fi
     if [ -z "${2:-}" ]; then
       echo "usage: ait use <provider>|auto"
       echo "  cloud (needs ait key): anthropic openrouter groq cerebras gemini together fireworks nvidia"
@@ -162,5 +180,5 @@ case ${1:-} in
   why|suggest)
     echo "ait $1 needs the shell plugin, which isn't loaded here. Run: ait doctor" >&2; exit 1 ;;
   *)
-    echo "usage: ait start|stop|restart|status|key|use <provider>|models|explain <command>|here|why|log|doctor|update" ;;
+    echo "usage: ait start|stop|restart|status|key|use <provider>|models|explain <command>|here|me|forget|why|log|doctor|update" ;;
 esac

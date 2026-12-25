@@ -514,6 +514,20 @@ def is_local() -> bool:
         "localhost", "127.0.0.1", "::1")
 
 
+def provider_menu() -> str:
+    """Lines of "provider, state, section" for the `ait use` menu, ready ones first."""
+    keys = _available_keys()
+    lines = [("auto", "First available", "")]
+    for ready in (True, False):
+        for name in ALL:
+            if _usable(name, keys) == ready:
+                state = "on this Mac" if name in LOCAL else "key saved"
+                if not ready:
+                    state = "not running" if name in LOCAL else "needs a key"
+                lines.append((name, state, "Ready to use" if ready else "Needs setup"))
+    return "\n".join("\x1f".join(line) for line in lines)
+
+
 def use(provider: str) -> str:
     """`ait use <provider>`: remember which provider to use (auto = first available)."""
     provider = provider.strip().lower()

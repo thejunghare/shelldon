@@ -52,6 +52,18 @@ def _local_risk(command: str) -> str:
     return ""
 
 
+_NO_RISK = re.compile(r"(none\b.*|no|n/?a|no risks?|nothing)?\.?", re.IGNORECASE)
+_ASK_FIRST = re.compile(r"(^|&&\s*|;\s*)(cp|mv)(?=\s)(?![^;&|]*\s-\w*[in])")
+
+
+def _tidy(command: str, cwd: str) -> str:
+    """Fixes that need no model: no prompt sign, short paths, and no silent overwriting."""
+    command = command.strip().strip("`").strip().removeprefix("$ ")
+    if cwd.count("/") > 1:
+        command = re.sub(r"(?<![\w/.~-])" + re.escape(cwd.rstrip("/") + "/"), "", command)
+    return _ASK_FIRST.sub(r"\1\2 -i", command)
+
+
 async def generate(request: str, cwd: str) -> str:
     """Returns "<command>\\n<risk or empty>" for the shell to place on the prompt."""
     request = request.strip().lstrip("#").strip()
@@ -69,12 +81,12 @@ async def generate(request: str, cwd: str) -> str:
         max_tokens=300)
     m = _COMMAND.search(answer)
     command = (m.group(1) if m else answer.strip().splitlines()[0] if answer.strip() else "")
-    command = command.strip().strip("`").strip()
+    command = _tidy(command, cwd)
     if not command:
         return "ERR: The SI didn't return a command. Try rephrasing."
     r = _RISK.search(answer)
     risk = r.group(1).strip() if r else ""
-    if risk.lower().rstrip(".") in ("none", "no", "n/a", ""):
+    if _NO_RISK.fullmatch(risk):
         risk = ""
     risk = risk or _local_risk(command)
     return f"{command}\n{risk}"

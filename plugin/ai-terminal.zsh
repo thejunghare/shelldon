@@ -220,7 +220,12 @@ _ait_generate_start() {
   cmd=${out%%$'\n'*}
   [[ $out == *$'\n'* ]] && risk=${out#*$'\n'}
   _ait_elapsed $t0
-  local took=$REPLY
+  local took=$REPLY safe=0
+  if [[ -z $risk && $AIT_CONFIRM != all && $cmd != \#* ]]; then
+    safe=1
+    zle -M ""
+    _ait_print_above $'  \e[2m'"SI · $took"$'\e[0m'   # while the request is still on the line, so it stays visible
+  fi
   BUFFER=$cmd
   CURSOR=${#BUFFER}
   _ait_seen=$BUFFER                                # no ghost over the SI's command
@@ -229,9 +234,7 @@ _ait_generate_start() {
     zle -M "Needs more detail. Edit the line and press Return.  $took"
     return
   fi
-  if [[ -z $risk && $AIT_CONFIRM != all ]]; then
-    zle -M ""
-    _ait_print_above $'  \e[2m'"SI · $took"$'\e[0m'
+  if (( safe )); then
     _ait_run_line
     return
   fi

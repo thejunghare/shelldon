@@ -38,6 +38,28 @@ class RedactTest(unittest.TestCase):
             self.assertEqual(context.redact(cmd), cmd)
 
 
+class GenerateTest(unittest.TestCase):
+    def test_tidies_the_answer(self):
+        for cwd, answer, want in (
+                ("/tmp/shop", "`cat /tmp/shop/a.txt`", "cat a.txt"),
+                ("/tmp/shop", "cat /tmp/shop2/a.txt /private/tmp/shop/b", "cat /tmp/shop2/a.txt /private/tmp/shop/b"),
+                ("/", "ls /etc", "ls /etc"),
+                ("/tmp/shop", "$ ls", "ls"),
+                ("/tmp/shop", "cp a b", "cp -i a b"),
+                ("/tmp/shop", "mkdir -p x && mv a x", "mkdir -p x && mv -i a x"),
+                ("/tmp/shop", "cp -Rn a b", "cp -Rn a b"),
+                ("/tmp/shop", "mv -i a b", "mv -i a b"),
+                ("/tmp/shop", "grep mv notes", "grep mv notes")):
+            with self.subTest(answer=answer):
+                self.assertEqual(generate._tidy(answer, cwd), want)
+
+    def test_no_risk_in_other_words(self):
+        for risk in ("", "none", "None.", "no risk", "N/A", "none, only reads files"):
+            self.assertTrue(generate._NO_RISK.fullmatch(risk), risk)
+        for risk in ("No undo: deletes the file.", "Deletes old.log.", "nothing can bring it back"):
+            self.assertFalse(generate._NO_RISK.fullmatch(risk), risk)
+
+
 class RiskTest(unittest.TestCase):
     def test_flags_dangerous_commands(self):
         for cmd in ("rm old.txt", "sudo brew upgrade", "chmod -R 777 .", "echo hi > notes.txt",

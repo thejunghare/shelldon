@@ -131,8 +131,9 @@ class ScreenTest(unittest.TestCase):
             with self.subTest(prompt=name):
                 screen = self._session(prompt)
                 for line in (r"  PROJECT LINE", r"  EXPLANATION", r"  \d\.\ds", r"  SI · \d\.\ds", r"hello",
-                             r"% ls -l", r"% echo hello"):
+                             r"% ls -l", r"% # say hello", r"% echo hello"):
                     self.assertRegex(screen, rf"(?m)^{line}$", screen)
+                self.assertEqual(screen.count("% echo hello"), 1, screen)      # and the request isn't replaced
                 self.assertNotIn("Thinking", screen)
                 self.assertNotIn("Explaining", screen)
 
